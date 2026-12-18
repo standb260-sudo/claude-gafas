@@ -1,0 +1,88 @@
+import Foundation
+
+/// Cliente mínimo de la API de Claude (Messages API) con respuestas en streaming.
+struct ClaudeClient {
+    struct Message: Codable {
+        let role: String
+        let content: String
+    }
+
+    enum ClientError: LocalizedError {
+        case http(Int, String)
+
+        var errorDescription: String? {
+            switch self {
+            case .http(let code, let body):
+                if code == 401 { return "La API key no es válida. Revísala en Ajustes." }
+                if code == 0 { return body }
+                return "HTTP \(code): \(body.prefix(200))"
+            }
+        }
+    }
+
+    static let defaultModel = "claude-haiku-5-5"
+
+    static let systemPrompt = """
+    Eres Claude y hablas con el usuario a través de sus gafas inteligentes. \
+    Tu respuesta se leerá en voz alta, así que responde en español, de forma breve y natural \
+    (normalmente de 1 a 3 frases), sin listas, sin markdown, sin emojis y sin enlaces.
+    """
+
+    let apiKey: String
+    var model: String = ClaudeClient.defaultModel
+
+    func stream(messages: [Message]) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+                    request.httpMethod = "POST"
+                    request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+                    request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+                    request.setValue("application/json", forHTTPHeaderField: "content-type")
+
+                    let body: [String: Any] = [
+                        "model": model,
+                        "max_tokens": 400,
+                        "stream": true,
+                        "system": Self.systemPrompt,
+                        "messages": messages.map { ["role": $0.role, "content": $0.content] }
+                    ]
+                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if status != 200 {
+                        var text = ""
+                        for try await line in bytes.lines { text += line }
+                        throw ClientError.http(status, text)
+                    }
+
+                    for try await line in bytes.lines {
+                        guard line.hasPrefix("data:") else { continue }
+                        let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        guard let data = json.data(using: .utf8),
+                              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                        else { continue }
+
+                        let type = event["type"] as? String
+                        if type == "content_block_delta",
+                           let delta = event["delta"] as? [String: Any],
+                           let text = delta["text"] as? String {
+                            continuation.yield(text)
+                        } else if type == "message_stop" {
+                            break
+                        } else if type == "error" {
+                            let message = (event["error"] as? [String: Any])?["message"] as? String ?? "Error desconocido"
+                            throw ClientError.http(0, message)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
