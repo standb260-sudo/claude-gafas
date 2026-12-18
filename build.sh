@@ -63,7 +63,20 @@ echo "== Firmando y subiendo a TestFlight =="
 KEY_DIR="$HOME/private_keys"
 mkdir -p "$KEY_DIR"
 KEY_PATH="$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
-printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+# Normaliza la clave: acepta el archivo .p8 completo, o solo su contenido en una línea.
+KEY_PATH="$KEY_PATH" python3 - <<'PY'
+import os, re, sys, textwrap
+raw = os.environ.get("ASC_KEY_P8", "")
+m = re.search(r"-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----", raw, re.S)
+body = re.sub(r"\s+", "", m.group(1) if m else raw)
+print(f"Clave: cabecera BEGIN={'sí' if m else 'no'}, {len(body)} caracteres de contenido")
+if len(body) < 150 or not re.fullmatch(r"[A-Za-z0-9+/=]+", body):
+    print("ERROR: el secreto ASC_KEY_P8 no parece una clave privada .p8.")
+    print("Debe ser el contenido del archivo AuthKey_XXXX.p8 (empieza por -----BEGIN PRIVATE KEY-----).")
+    sys.exit(1)
+pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(textwrap.wrap(body, 64)) + "\n-----END PRIVATE KEY-----\n"
+open(os.environ["KEY_PATH"], "w").write(pem)
+PY
 AUTH=(-allowProvisioningUpdates
       -authenticationKeyPath "$KEY_PATH"
       -authenticationKeyID "$ASC_KEY_ID"
