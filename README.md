@@ -5,20 +5,27 @@ Fase 1: solo voz. Las gafas funcionan como audífonos Bluetooth (micrófono y al
 
 **Cómo funciona:** tocas Hablar → hablas por las gafas → el iPhone pasa tu voz a texto → se la manda a Claude → la respuesta se lee en voz alta por las gafas.
 
-## Instalar en el iPhone (desde la Mac)
+## Cómo se compila (sin Xcode)
 
-1. Descarga este repositorio: botón verde **Code → Download ZIP**, y descomprímelo.
-2. Cambia el nombre de la carpeta a `ClaudeGafas.swiftpm` y ábrela con doble clic (se abre en Xcode). También puedes abrir `Package.swift` con Xcode.
-3. En Xcode, en la configuración de la app (Signing & Capabilities), elige tu equipo de Apple Developer.
-4. Conecta el iPhone por cable, elígelo arriba como destino y pulsa ▶ (Run).
-5. En el iPhone: Ajustes → Privacidad y seguridad → **Modo de desarrollador** (actívalo si te lo pide).
-6. Abre la app, toca la rueda ⚙️ y pega tu API key de Claude (de console.anthropic.com).
+GitHub Actions compila la app en una Mac en la nube (`build.sh`) cada vez que cambia el código, y la sube a **TestFlight**. Desde TestFlight la instalas en el iPhone.
+
+Secretos necesarios en GitHub (Settings → Secrets and variables → Actions):
+
+| Secreto | Qué es |
+|---|---|
+| `TEAM_ID` | Tu Team ID de Apple Developer (10 caracteres) |
+| `ASC_KEY_ID` | Key ID de la clave de API de App Store Connect |
+| `ASC_ISSUER_ID` | Issuer ID de esa clave |
+| `ASC_KEY_P8` | Contenido completo del archivo `AuthKey_XXXX.p8` |
+
+Sin esos secretos, el workflow solo comprueba que el código compila.
 
 ## Usarla
 
 - Empareja las gafas con la app Meta AI y deja el Bluetooth encendido.
+- Abre la app, toca la rueda ⚙️ y pega tu API key de Claude (de console.anthropic.com).
 - Toca **Hablar**, haz tu pregunta y quédate en silencio: se envía sola.
-- Sin tocar la pantalla: Ajustes → Botón de Acción → Atajo → **Preguntar a Claude**, o di "Oye Siri, preguntar a ClaudeGafas".
+- Sin tocar la pantalla: Ajustes → Botón de Acción → Atajo → **Preguntar a Claude**, o di "Oye Siri, preguntar a Claude Gafas".
 
 ## Notas
 
