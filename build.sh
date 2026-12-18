@@ -47,7 +47,13 @@ cat > App/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
 EOF
 
 echo "== Generando el proyecto de Xcode =="
-brew install xcodegen
+if ! command -v xcodegen >/dev/null; then
+  if curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip; then
+    unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen
+    export PATH="/tmp/xcodegen/xcodegen/bin:$PATH"
+  fi
+  command -v xcodegen >/dev/null || brew install xcodegen
+fi
 xcodegen generate
 xcodebuild -version
 
@@ -82,10 +88,13 @@ AUTH=(-allowProvisioningUpdates
       -authenticationKeyID "$ASC_KEY_ID"
       -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 
+# Se archiva sin firmar (la cuenta no tiene iPhones registrados para perfiles de desarrollo)
+# y la firma de distribución la pone el paso de exportación con la clave de App Store Connect.
 xcodebuild -project ClaudeGafas.xcodeproj -scheme ClaudeGafas -configuration Release \
   -destination 'generic/platform=iOS' -archivePath build/ClaudeGafas.xcarchive \
   DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" \
-  "${AUTH[@]}" archive
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  archive
 
 cat > build/ExportOptions.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
