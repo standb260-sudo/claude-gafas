@@ -35,7 +35,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
         }
         return SFSpeechRecognizer(locale: Locale(identifier: "es-MX"))
     }()
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var silenceTimer: Timer?
@@ -135,7 +135,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
         inPlaybackMode = false
         let session = AVAudioSession.sharedInstance()
         // .allowBluetooth = perfil HFP: usa el micrófono y los altavoces de las gafas.
-        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
+        // Solo se cambia si hace falta: cambiarla en cada reinicio hace saltar el audio de las gafas.
+        if session.category != .playAndRecord || !session.categoryOptions.contains(.allowBluetooth) {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
+        }
         try session.setActive(true, options: .notifyOthersOnDeactivation)
         if let glasses = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) {
             try? session.setPreferredInput(glasses)
@@ -181,10 +184,18 @@ final class VoiceAssistant: NSObject, ObservableObject {
             newRequest.taskHint = mode == .wakeWord ? .search : .dictation
             request = newRequest
 
+            // Motor de audio nuevo en cada escucha: si se reutiliza después de cambiar de
+            // Bluetooth/música a micrófono, guarda un formato viejo y iOS cierra la app.
+            audioEngine = AVAudioEngine()
             let input = audioEngine.inputNode
             let format = input.outputFormat(forBus: 0)
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            guard format.sampleRate > 0, format.channelCount > 0,
+                  input.inputFormat(forBus: 0).sampleRate > 0 else {
+                throw NSError(domain: "ClaudeGafas", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "El micrófono de las gafas no está listo. Prueba otra vez."])
+            }
+            // format: nil = el formato real del micrófono en este momento (evita el cierre por formato distinto).
+            input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
                 newRequest.append(buffer)
             }
             audioEngine.prepare()
@@ -257,7 +268,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     private func restartWaiting() {
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 600_000_000)
             if self.state == .waiting && self.handsFree {
                 self.startListening(.wakeWord)
             }
@@ -308,8 +319,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
     private func stopAudio() {
         if audioEngine.isRunning {
             audioEngine.stop()
+            audioEngine.inputNode.removeTap(onBus: 0)
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
         request = nil
         recognitionTask?.cancel()
