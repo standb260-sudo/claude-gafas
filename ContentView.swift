@@ -1,13 +1,15 @@
+import AVFoundation
 import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var assistant: VoiceAssistant
+    @ObservedObject private var glasses = GlassesCamera.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 Label(
                     assistant.routeName.isEmpty ? "Conecta tus gafas por Bluetooth" : "Audio: \(assistant.routeName)",
                     systemImage: "eyeglasses"
@@ -15,11 +17,32 @@ struct ContentView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
+                Toggle(isOn: Binding(
+                    get: { assistant.handsFree },
+                    set: { assistant.setHandsFree($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Manos libres").font(.headline)
+                        Text("Di «Claude, …» y tu pregunta. Funciona con la pantalla apagada.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(.green)
+                .padding(.horizontal)
+
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !assistant.transcript.isEmpty {
                             Text("Tú: \(assistant.transcript)")
                                 .foregroundStyle(.secondary)
+                        }
+                        if let photo = glasses.lastPhoto, assistant.state != .idle || !assistant.reply.isEmpty {
+                            Image(uiImage: photo)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxHeight: 160)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                         if !assistant.reply.isEmpty {
                             Text(assistant.reply)
@@ -44,6 +67,7 @@ struct ContentView: View {
                             .font(.system(size: 44))
                         Text(buttonLabel)
                             .font(.headline)
+                            .multilineTextAlignment(.center)
                     }
                     .frame(width: 180, height: 180)
                     .background(Circle().fill(buttonColor))
@@ -67,6 +91,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
+                    .environmentObject(assistant)
             }
             .task {
                 await assistant.requestPermissions()
@@ -91,7 +116,9 @@ struct ContentView: View {
     private var buttonIcon: String {
         switch assistant.state {
         case .idle: return "mic.fill"
+        case .waiting: return "ear"
         case .listening: return "waveform"
+        case .looking: return "camera.fill"
         case .thinking: return "ellipsis"
         case .speaking: return "speaker.wave.2.fill"
         }
@@ -100,7 +127,9 @@ struct ContentView: View {
     private var buttonLabel: String {
         switch assistant.state {
         case .idle: return "Hablar"
+        case .waiting: return "Di «Claude…»"
         case .listening: return "Escuchando…"
+        case .looking: return "Mirando…"
         case .thinking: return "Pensando…"
         case .speaking: return "Detener"
         }
@@ -109,7 +138,9 @@ struct ContentView: View {
     private var buttonColor: Color {
         switch assistant.state {
         case .idle: return .orange
+        case .waiting: return .green
         case .listening: return .red
+        case .looking: return .purple
         case .thinking: return .gray
         case .speaking: return .blue
         }
@@ -118,8 +149,17 @@ struct ContentView: View {
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var assistant: VoiceAssistant
     @State private var apiKey: String = KeychainStore.load() ?? ""
     @AppStorage("model") private var model: String = ClaudeClient.defaultModel
+    @AppStorage("continuous") private var continuous = true
+    @AppStorage("voiceId") private var voiceId = ""
+    @AppStorage("rate") private var rate = 0.52
+    @AppStorage("hqAudio") private var hqAudio = true
+    @AppStorage("cameraEnabled") private var cameraEnabled = true
+    @AppStorage("alwaysCamera") private var alwaysCamera = false
+    @ObservedObject private var glasses = GlassesCamera.shared
+    @State private var voices: [AVSpeechSynthesisVoice] = []
 
     var body: some View {
         NavigationStack {
@@ -134,6 +174,66 @@ struct SettingsView: View {
                     Text("Créala en console.anthropic.com. Se guarda solo en el llavero de este iPhone.")
                 }
 
+                Section {
+                    Toggle("Conversación continua", isOn: $continuous)
+                } footer: {
+                    Text("Después de cada respuesta vuelve a escuchar, para que sigas hablando sin tocar nada. Si te quedas callado unos segundos, la conversación termina.")
+                }
+
+                Section {
+                    LabeledContent("Conexión con Meta AI", value: glasses.isRegistered ? "Conectada ✓" : "Sin conectar")
+                    if !glasses.isRegistered {
+                        Button("1. Conectar con mis gafas") {
+                            Task { await glasses.register() }
+                        }
+                    } else {
+                        LabeledContent("Permiso de cámara", value: glasses.cameraPermissionGranted ? "Dado ✓" : "Falta")
+                        if !glasses.cameraPermissionGranted {
+                            Button("2. Dar permiso de cámara") {
+                                Task { await glasses.requestCameraPermission() }
+                            }
+                        }
+                        Toggle("Usar la cámara", isOn: $cameraEnabled)
+                        Toggle("Mandar foto en todas las preguntas", isOn: $alwaysCamera)
+                        Button("Probar: tomar una foto") {
+                            Task {
+                                do { _ = try await glasses.capturePhoto() } catch { glasses.lastError = error.localizedDescription }
+                            }
+                        }
+                        if let photo = glasses.lastPhoto {
+                            Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 180)
+                        }
+                    }
+                    if let error = glasses.lastError {
+                        Text(error).foregroundStyle(.red).font(.footnote)
+                    }
+                } header: {
+                    Text("Cámara de las gafas")
+                } footer: {
+                    Text("Antes de conectar: en la app Meta AI activa el Modo desarrollador (Ajustes → Información de la app → toca 5 veces el número de versión). Al conectar y dar permiso se abre Meta AI; acepta y vuelve aquí. Luego pregunta cosas como «Claude, ¿qué es esto?» o «Claude, léeme este cartel».")
+                }
+
+                Section {
+                    Picker("Voz", selection: $voiceId) {
+                        Text("Automática (la mejor instalada)").tag("")
+                        ForEach(voices, id: \.identifier) { voice in
+                            Text(VoiceCatalog.label(voice)).tag(voice.identifier)
+                        }
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Velocidad")
+                        Slider(value: $rate, in: 0.42...0.62)
+                    }
+                    Toggle("Audio de alta calidad", isOn: $hqAudio)
+                    Button("Probar voz") {
+                        assistant.previewVoice()
+                    }
+                } header: {
+                    Text("Voz")
+                } footer: {
+                    Text("Para una voz mucho más natural, descarga una voz Premium: Ajustes del iPhone → Accesibilidad → Contenido leído → Voces → Español → elige una que diga «Premium» o «Mejorada» y descárgala. Luego vuelve aquí. «Audio de alta calidad» hace que la voz suene como música en vez de como una llamada; si notas cortes en las gafas, desactívalo.")
+                }
+
                 Section("Modelo") {
                     Picker("Modelo", selection: $model) {
                         Text("Haiku (más rápido)").tag("claude-haiku-5-5")
@@ -145,12 +245,13 @@ struct SettingsView: View {
 
                 Section("Cómo usarla") {
                     Text("1. Empareja tus gafas con la app Meta AI y deja el Bluetooth encendido.")
-                    Text("2. Toca Hablar y haz tu pregunta. Cuando te calles, se envía sola.")
-                    Text("3. Para usarla sin tocar la pantalla, añade el atajo \"Preguntar a Claude\" al botón de Acción o díselo a Siri.")
+                    Text("2. Activa Manos libres y di «Claude, ¿…?». También puedes tocar Hablar.")
+                    Text("3. Para abrirla sin tocar la pantalla: botón de Acción → atajo «Preguntar a Claude», o «Oye Siri, preguntar a Claude Gafas».")
                 }
                 .font(.footnote)
             }
             .navigationTitle("Ajustes")
+            .onAppear { voices = VoiceCatalog.spanishVoices() }
             .toolbar {
                 Button("Guardar") {
                     KeychainStore.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))

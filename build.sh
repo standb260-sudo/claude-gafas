@@ -6,7 +6,7 @@ echo "== Preparando el proyecto =="
 rm -rf App build
 mkdir -p App/Assets.xcassets/AppIcon.appiconset build
 cp ClaudeGafasApp.swift ContentView.swift VoiceAssistant.swift ClaudeClient.swift \
-   KeychainStore.swift PreguntarAClaudeIntent.swift App/
+   KeychainStore.swift PreguntarAClaudeIntent.swift GlassesCamera.swift App/
 
 # Icono 1024x1024 (naranja con unas gafas blancas), sin transparencia.
 python3 - <<'PY'
@@ -95,6 +95,12 @@ xcodebuild -project ClaudeGafas.xcodeproj -scheme ClaudeGafas -configuration Rel
   DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   archive
+
+# El archivo se creó sin firmar: le pegamos los permisos (entitlements) de Wi-Fi que necesita
+# la cámara de las gafas, para que la firma de distribución los incluya.
+APP_PATH=$(ls -d build/ClaudeGafas.xcarchive/Products/Applications/*.app)
+codesign --force --sign - --entitlements App/ClaudeGafas.entitlements "$APP_PATH"
+codesign -d --entitlements - "$APP_PATH" || true
 
 cat > build/ExportOptions.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

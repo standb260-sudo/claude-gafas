@@ -2,9 +2,11 @@ import Foundation
 
 /// Cliente mínimo de la API de Claude (Messages API) con respuestas en streaming.
 struct ClaudeClient {
-    struct Message: Codable {
+    struct Message {
         let role: String
         let content: String
+        /// Foto de la cámara de las gafas (JPEG), si la pregunta la necesitaba.
+        var imageJPEG: Data? = nil
     }
 
     enum ClientError: LocalizedError {
@@ -25,11 +27,37 @@ struct ClaudeClient {
     static let systemPrompt = """
     Eres Claude y hablas con el usuario a través de sus gafas inteligentes. \
     Tu respuesta se leerá en voz alta, así que responde en español, de forma breve y natural \
-    (normalmente de 1 a 3 frases), sin listas, sin markdown, sin emojis y sin enlaces.
+    (normalmente de 1 a 3 frases), sin listas, sin markdown, sin emojis y sin enlaces. \
+    Si el mensaje trae una foto, es lo que el usuario está viendo ahora mismo con sus gafas: \
+    descríbela o úsala para responder como si lo estuvieras viendo con él.
     """
 
     let apiKey: String
     var model: String = ClaudeClient.defaultModel
+
+    /// Solo se envía la foto más reciente, para que cada pregunta sea rápida y barata.
+    static func encode(_ messages: [Message]) -> [[String: Any]] {
+        let lastImageIndex = messages.lastIndex(where: { $0.imageJPEG != nil })
+        return messages.enumerated().map { index, message in
+            if index == lastImageIndex, let jpeg = message.imageJPEG {
+                return [
+                    "role": message.role,
+                    "content": [
+                        [
+                            "type": "image",
+                            "source": [
+                                "type": "base64",
+                                "media_type": "image/jpeg",
+                                "data": jpeg.base64EncodedString()
+                            ]
+                        ],
+                        ["type": "text", "text": message.content]
+                    ]
+                ]
+            }
+            return ["role": message.role, "content": message.content]
+        }
+    }
 
     func stream(messages: [Message]) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
@@ -46,7 +74,7 @@ struct ClaudeClient {
                         "max_tokens": 400,
                         "stream": true,
                         "system": Self.systemPrompt,
-                        "messages": messages.map { ["role": $0.role, "content": $0.content] }
+                        "messages": Self.encode(messages)
                     ]
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

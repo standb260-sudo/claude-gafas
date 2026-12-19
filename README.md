@@ -31,4 +31,5 @@ Sin esos secretos, el workflow solo comprueba que el código compila.
 
 - La API key se guarda solo en el llavero del iPhone, no en el código.
 - Por defecto usa Claude Haiku (rápido). Puedes cambiar a Sonnet en Ajustes.
-- Fase 2 (pendiente): usar la cámara de las gafas con el kit oficial de Meta.
+- Manos libres: di «Claude, …» y tu pregunta (también con la pantalla apagada). Conversación continua opcional.
+- Cámara (Fase 2): con el kit oficial de Meta (Wearables Device Access Toolkit 1.2.0). Cuando la pregunta lo necesita («¿qué es esto?», «léeme este cartel») la app toma una foto con las gafas y se la manda a Claude. Requiere el Modo desarrollador en la app Meta AI y conectar la app en Ajustes → Cámara de las gafas.

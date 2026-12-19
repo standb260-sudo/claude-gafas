@@ -1,14 +1,21 @@
 import AVFoundation
+import AudioToolbox
 import Speech
 import SwiftUI
 
 /// Escucha por el micrófono de las gafas, manda el texto a Claude
 /// y lee la respuesta en voz alta por los altavoces de las gafas.
+///
+/// Modos:
+/// - Manual: tocas Hablar.
+/// - Manos libres: la app espera a que digas "Claude…" (también con la pantalla apagada).
+/// - Conversación continua: después de cada respuesta vuelve a escuchar sola.
 @MainActor
 final class VoiceAssistant: NSObject, ObservableObject {
     static let shared = VoiceAssistant()
 
-    enum State { case idle, listening, thinking, speaking }
+    enum State { case idle, waiting, listening, looking, thinking, speaking }
+    enum ListenMode { case question, wakeWord }
 
     @Published var state: State = .idle
     @Published var transcript = ""
@@ -17,26 +24,42 @@ final class VoiceAssistant: NSObject, ObservableObject {
     @Published var routeName = ""
     /// Lo activa el atajo de Siri / botón de Acción para empezar a escuchar al abrir la app.
     @Published var listenWhenActive = false
+    /// Manos libres: siempre esperando la palabra "Claude".
+    @Published private(set) var handsFree = UserDefaults.standard.bool(forKey: "handsFree")
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+    private let recognizer: SFSpeechRecognizer? = {
+        let current = Locale.current
+        if current.language.languageCode?.identifier == "es",
+           let r = SFSpeechRecognizer(locale: current) {
+            return r
+        }
+        return SFSpeechRecognizer(locale: Locale(identifier: "es-MX"))
+    }()
     private let audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var silenceTimer: Timer?
+    private var restartTimer: Timer?
     private let synthesizer = AVSpeechSynthesizer()
 
+    private var listenMode: ListenMode = .question
     private var history: [ClaudeClient.Message] = []
     private var currentTask: Task<Void, Never>?
     private var pendingSpeech = ""
     private var utterancesInFlight = 0
     private var streamFinished = true
+    private var recentRestarts: [Date] = []
+
+    private var continuousConversation: Bool {
+        UserDefaults.standard.object(forKey: "continuous") as? Bool ?? true
+    }
 
     override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    // MARK: - Permisos
+    // MARK: - Permisos y arranque
 
     func requestPermissions() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -46,10 +69,24 @@ final class VoiceAssistant: NSObject, ObservableObject {
     }
 
     func consumePendingListen() {
-        guard listenWhenActive else { return }
-        listenWhenActive = false
-        if state == .idle {
-            startListening()
+        if listenWhenActive {
+            listenWhenActive = false
+            if state == .idle || state == .waiting {
+                startListening(.question)
+            }
+        } else if handsFree && state == .idle {
+            startListening(.wakeWord)
+        }
+    }
+
+    func setHandsFree(_ on: Bool) {
+        handsFree = on
+        UserDefaults.standard.set(on, forKey: "handsFree")
+        if on {
+            if state == .idle { startListening(.wakeWord) }
+        } else if state == .waiting {
+            stopAudio()
+            state = .idle
         }
     }
 
@@ -57,9 +94,11 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     func toggle() {
         switch state {
-        case .idle: startListening()
+        case .idle, .waiting: startListening(.question)
         case .listening: finishListening()
-        case .thinking, .speaking: stopEverything()
+        case .looking, .thinking, .speaking:
+            stopEverything()
+            if handsFree { startListening(.wakeWord) }
         }
     }
 
@@ -69,11 +108,31 @@ final class VoiceAssistant: NSObject, ObservableObject {
         transcript = ""
         reply = ""
         errorMessage = nil
+        if handsFree { startListening(.wakeWord) }
     }
 
     // MARK: - Audio
 
+    private var inPlaybackMode = false
+
+    /// Para hablar usa el perfil de música del Bluetooth (A2DP): suena mucho mejor que el de llamada.
+    private func switchToPlaybackIfNeeded() {
+        guard !inPlaybackMode,
+              UserDefaults.standard.object(forKey: "hqAudio") as? Bool ?? true,
+              !audioEngine.isRunning
+        else { return }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio, options: [])
+            try session.setActive(true)
+            inPlaybackMode = true
+        } catch {
+            // Si falla, sigue hablando por el perfil de llamada.
+        }
+    }
+
     private func configureSession() throws {
+        inPlaybackMode = false
         let session = AVAudioSession.sharedInstance()
         // .allowBluetooth = perfil HFP: usa el micrófono y los altavoces de las gafas.
         try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
@@ -84,25 +143,42 @@ final class VoiceAssistant: NSObject, ObservableObject {
         routeName = session.currentRoute.inputs.first?.portName ?? "Micrófono del iPhone"
     }
 
-    func startListening() {
+    func startListening(_ mode: ListenMode) {
         guard let key = KeychainStore.load(), !key.isEmpty else {
             errorMessage = "Primero pega tu API key en Ajustes (rueda de arriba)."
+            state = .idle
             return
         }
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "El reconocimiento de voz no está disponible ahora."
+            state = .idle
+            return
+        }
+        // Evita un bucle si el reconocimiento falla una y otra vez.
+        let now = Date()
+        recentRestarts = recentRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
+        if recentRestarts.count > 6 {
+            recentRestarts.removeAll()
+            errorMessage = "El micrófono se reinició demasiadas veces. Toca Hablar para probar otra vez."
+            stopAudio()
+            state = .idle
             return
         }
 
+        silenceTimer?.invalidate()
+        restartTimer?.invalidate()
         stopSpeaking()
+        stopAudio()
         errorMessage = nil
         transcript = ""
+        listenMode = mode
 
         do {
             try configureSession()
 
             let newRequest = SFSpeechAudioBufferRecognitionRequest()
             newRequest.shouldReportPartialResults = true
+            newRequest.taskHint = mode == .wakeWord ? .search : .dictation
             request = newRequest
 
             let input = audioEngine.inputNode
@@ -119,24 +195,89 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 let isFinal = result?.isFinal ?? false
                 let failed = error != nil
                 Task { @MainActor in
-                    guard let self, self.state == .listening else { return }
-                    if let text {
-                        self.transcript = text
-                        self.resetSilenceTimer()
-                    }
-                    if isFinal || (failed && text == nil) {
-                        self.finishListening()
-                    }
+                    self?.handleRecognition(text: text, isFinal: isFinal, failed: failed, request: newRequest)
                 }
             }
 
-            state = .listening
-            resetSilenceTimer(initial: true)
+            if mode == .question {
+                state = .listening
+                resetSilenceTimer(initial: true)
+            } else {
+                state = .waiting
+                // El reconocimiento de Apple dura ~1 minuto: se reinicia antes.
+                restartTimer = Timer.scheduledTimer(withTimeInterval: 50, repeats: false) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.state == .waiting else { return }
+                        self.recentRestarts.removeAll()
+                        self.startListening(.wakeWord)
+                    }
+                }
+            }
         } catch {
             errorMessage = "No pude usar el micrófono: \(error.localizedDescription)"
             stopAudio()
             state = .idle
         }
+    }
+
+    private func handleRecognition(text: String?, isFinal: Bool, failed: Bool,
+                                   request handledRequest: SFSpeechAudioBufferRecognitionRequest) {
+        guard handledRequest === request else { return }  // ignora resultados de una escucha anterior
+
+        switch state {
+        case .waiting:
+            if let text, let question = Self.questionAfterWakeWord(in: text) {
+                // ¡Dijo "Claude"!
+                restartTimer?.invalidate()
+                AudioServicesPlaySystemSound(1113)
+                state = .listening
+                transcript = question
+                resetSilenceTimer(initial: question.isEmpty)
+            } else if isFinal || failed {
+                restartWaiting()
+            }
+
+        case .listening:
+            if let text {
+                if listenMode == .wakeWord {
+                    transcript = Self.questionAfterWakeWord(in: text) ?? transcript
+                } else {
+                    transcript = text
+                }
+                resetSilenceTimer()
+            }
+            if isFinal || (failed && text == nil) {
+                finishListening()
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func restartWaiting() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if self.state == .waiting && self.handsFree {
+                self.startListening(.wakeWord)
+            }
+        }
+    }
+
+    /// Devuelve lo que dijiste después de "Claude" (o nil si no lo dijiste).
+    /// Incluye variantes porque el reconocedor en español a veces escribe "Clod" o "Cloud".
+    static func questionAfterWakeWord(in text: String) -> String? {
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es"))
+        let pattern = #"\b(claude|claud|clod|clode|cloud|claus|klaus|clot|cloe|clow)\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)),
+              let range = Range(match.range, in: folded)
+        else { return nil }
+        // Los índices de 'folded' coinciden con 'text' en la práctica (mismo número de caracteres).
+        let offset = folded.distance(from: folded.startIndex, to: range.upperBound)
+        guard offset <= text.count else { return "" }
+        let rest = text[text.index(text.startIndex, offsetBy: offset)...]
+        return rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:¡!¿?").union(.whitespacesAndNewlines))
     }
 
     /// Se envía sola cuando dejas de hablar ~1,5 s (o a los 6 s si no dices nada).
@@ -153,7 +294,12 @@ final class VoiceAssistant: NSObject, ObservableObject {
         stopAudio()
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            state = .idle
+            // No dijo nada: fin de la conversación.
+            if handsFree {
+                startListening(.wakeWord)
+            } else {
+                state = .idle
+            }
             return
         }
         currentTask = Task { await ask(text) }
@@ -172,6 +318,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     func stopEverything() {
         silenceTimer?.invalidate()
+        restartTimer?.invalidate()
         currentTask?.cancel()
         currentTask = nil
         stopAudio()
@@ -182,12 +329,47 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     // MARK: - Claude
 
+    /// ¿La pregunta necesita ver lo que tienes delante?
+    static func needsVision(_ text: String) -> Bool {
+        if UserDefaults.standard.bool(forKey: "alwaysCamera") { return true }
+        let folded = " " + text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es")) + " "
+        let triggers = [
+            " esto", " esta ", " este ", " eso ", " esa ", " ese ", " estos ", " estas ",
+            "mira", "ves ", " veo ", "viendo", "delante", "enfrente", "frente a mi",
+            " lee", "leeme", "letrero", "cartel", "etiqueta", "menu", "traduce",
+            "que es ", "cuanto cuesta", "de que color", "que marca", "que planta", "que animal",
+            "describe", "foto", "aqui"
+        ]
+        return triggers.contains { folded.contains($0) }
+    }
+
     private func ask(_ text: String) async {
-        state = .thinking
         reply = ""
         pendingSpeech = ""
         streamFinished = false
-        history.append(ClaudeClient.Message(role: "user", content: text))
+
+        var message = ClaudeClient.Message(role: "user", content: text)
+        let camera = GlassesCamera.shared
+        let cameraOn = UserDefaults.standard.object(forKey: "cameraEnabled") as? Bool ?? true
+        if cameraOn && camera.isRegistered && Self.needsVision(text) {
+            state = .looking
+            AudioServicesPlaySystemSound(1108)  // sonido de cámara
+            do {
+                message.imageJPEG = try await camera.capturePhoto()
+            } catch {
+                if Task.isCancelled { return }
+                message = ClaudeClient.Message(
+                    role: "user",
+                    content: text + "\n\n(Nota: no se pudo tomar la foto con las gafas: \(error.localizedDescription))"
+                )
+            }
+            if Task.isCancelled { return }
+        }
+
+        state = .thinking
+        history.append(message)
+        // Mantiene la conversación corta para que responda rápido.
+        if history.count > 20 { history.removeFirst(history.count - 20) }
 
         let model = UserDefaults.standard.string(forKey: "model") ?? ClaudeClient.defaultModel
         let client = ClaudeClient(apiKey: KeychainStore.load() ?? "", model: model)
@@ -209,6 +391,24 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if !(error is CancellationError) && !Task.isCancelled {
                 errorMessage = "Error con Claude: \(error.localizedDescription)"
                 state = .idle
+                if handsFree { startListening(.wakeWord) }
+            }
+        }
+    }
+
+    /// Qué hacer cuando termina de hablar.
+    private func afterReply() {
+        Task { @MainActor in
+            // Pequeña pausa para no grabar el final de su propia voz.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard self.state == .speaking || self.state == .thinking || self.state == .looking else { return }
+            if self.continuousConversation {
+                self.recentRestarts.removeAll()
+                self.startListening(.question)
+            } else if self.handsFree {
+                self.startListening(.wakeWord)
+            } else {
+                self.state = .idle
             }
         }
     }
@@ -229,7 +429,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
         pendingSpeech = ""
         speak(rest)
         if utterancesInFlight == 0 {
-            state = .idle
+            afterReply()
         }
     }
 
@@ -239,12 +439,26 @@ final class VoiceAssistant: NSObject, ObservableObject {
             .replacingOccurrences(of: "#", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: "es-MX")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         utterancesInFlight += 1
         state = .speaking
-        synthesizer.speak(utterance)
+        switchToPlaybackIfNeeded()
+        synthesizer.speak(Self.makeUtterance(clean))
+    }
+
+    static func makeUtterance(_ text: String) -> AVSpeechUtterance {
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = VoiceCatalog.selectedVoice()
+        let rate = UserDefaults.standard.object(forKey: "rate") as? Double ?? 0.52
+        utterance.rate = Float(rate)
+        return utterance
+    }
+
+    /// Para el botón "Probar voz" de Ajustes.
+    func previewVoice() {
+        guard state == .idle else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+        switchToPlaybackIfNeeded()
+        synthesizer.speak(Self.makeUtterance("Hola, soy Claude. Así sueno en tus gafas."))
     }
 
     private func stopSpeaking() {
@@ -255,9 +469,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
     }
 
     fileprivate func utteranceEnded() {
-        utterancesInFlight = max(0, utterancesInFlight - 1)
+        guard utterancesInFlight > 0 else { return }
+        utterancesInFlight -= 1
         if utterancesInFlight == 0 && streamFinished && state == .speaking {
-            state = .idle
+            afterReply()
         }
     }
 }
@@ -269,5 +484,37 @@ extension VoiceAssistant: AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in VoiceAssistant.shared.utteranceEnded() }
+    }
+}
+
+/// Voces en español instaladas en el iPhone, de mejor a peor calidad.
+enum VoiceCatalog {
+    static func spanishVoices() -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("es") }
+            .sorted { score($0) > score($1) }
+    }
+
+    private static func score(_ voice: AVSpeechSynthesisVoice) -> Int {
+        // Calidad primero (Premium > Mejorada > Normal); a igualdad, acento latino.
+        voice.quality.rawValue * 10 + (voice.language == "es-ES" ? 0 : 1)
+    }
+
+    static func selectedVoice() -> AVSpeechSynthesisVoice? {
+        if let id = UserDefaults.standard.string(forKey: "voiceId"),
+           let voice = AVSpeechSynthesisVoice(identifier: id) {
+            return voice
+        }
+        return spanishVoices().first ?? AVSpeechSynthesisVoice(language: "es-MX")
+    }
+
+    static func label(_ voice: AVSpeechSynthesisVoice) -> String {
+        let quality: String
+        switch voice.quality {
+        case .premium: quality = " · Premium"
+        case .enhanced: quality = " · Mejorada"
+        default: quality = ""
+        }
+        return "\(voice.name) (\(voice.language))\(quality)"
     }
 }
