@@ -7,8 +7,8 @@ on:
 
 jobs:
   build:
-    # Mac Intel: suele tener menos cola que las Mac M1 de GitHub
-    runs-on: macos-15-intel
+    # El kit de Meta necesita Xcode 26.4 o más nuevo (Mac con chip Apple de GitHub)
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
