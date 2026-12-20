@@ -567,7 +567,9 @@ final class VoiceAssistant: NSObject, ObservableObject {
         questionPrefix = ""
         silenceTimer?.invalidate()
         stopAudio()
-        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Si solo dijiste "Claude" (o "Cloud"…), no es una pregunta.
+        if Self.questionAfterWakeWord(in: text) == "" && text.split(separator: " ").count <= 2 { text = "" }
         play(text.isEmpty ? .cancel : .sent)
         guard !text.isEmpty else {
             forcePhoto = false
