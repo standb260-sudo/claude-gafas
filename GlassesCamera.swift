@@ -45,8 +45,11 @@ final class GlassesCamera: ObservableObject {
     var onTalkPressed: (() -> Void)?
     var onLookPressed: (() -> Void)?
     @Published private(set) var buttonReady = false
+    /// Por qué el botón no está disponible (se muestra en Ajustes).
+    @Published private(set) var buttonStatus = "Buscando las gafas…"
     private var inputs: Inputs?
     private var inputsTask: Task<Void, Never>?
+    private var inputTokens = ListenerTokenBag()
     private var photoWaiter: CheckedContinuation<Data?, Never>?
 
     private var configured = false
@@ -105,13 +108,27 @@ final class GlassesCamera: ObservableObject {
 
     /// Abre una sesión con las gafas y escucha su botón de captura.
     func connectButton() async {
-        guard configured, isRegistered, hasActiveDevice, inputs == nil, let selector = deviceSelector else { return }
+        guard configured, let selector = deviceSelector else { buttonStatus = "El kit de Meta no se inició."; return }
+        guard isRegistered else { buttonStatus = "Conecta la app con tus gafas (abajo)."; return }
+        guard hasActiveDevice else { buttonStatus = "No veo las gafas: póntelas y ábrelas."; return }
+        guard inputs == nil else { return }
         do {
+            buttonStatus = "Conectando con las gafas…"
             let session = try await startedSession(selector: selector)
             let config = InputsConfiguration(sources: [.captureButton], consumeBack: false)
-            guard let newInputs = try session.addInputs(configuration: config) else { return }
+            guard let newInputs = try session.addInputs(configuration: config) else {
+                buttonStatus = "Las gafas no dejaron usar el botón (sesión no iniciada)."
+                return
+            }
             inputs = newInputs
+            newInputs.errorPublisher.listen { [weak self] error in
+                Task { @MainActor in
+                    self?.buttonStatus = "Error del botón: \(error)"
+                    self?.buttonReady = false
+                }
+            }.store(in: inputTokens)
             buttonReady = true
+            buttonStatus = "Listo ✓"
             inputsTask?.cancel()
             inputsTask = Task { [weak self] in
                 for await event in newInputs.events {
@@ -129,6 +146,7 @@ final class GlassesCamera: ObservableObject {
             }
         } catch {
             buttonReady = false
+            buttonStatus = "No se pudo usar el botón: \(error.localizedDescription)"
         }
     }
 

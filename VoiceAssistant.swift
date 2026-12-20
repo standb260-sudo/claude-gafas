@@ -22,6 +22,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
     @Published var reply = ""
     @Published var errorMessage: String?
     @Published var routeName = ""
+    /// Lo último que oyó mientras espera "Claude" (para comprobar que te entiende).
+    @Published var heard = ""
     /// Lo activa el atajo de Siri / botón de Acción para empezar a escuchar al abrir la app.
     @Published var listenWhenActive = false
     /// Manos libres: siempre esperando la palabra "Claude".
@@ -448,6 +450,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
         switch state {
         case .waiting:
+            if let text { heard = String(text.suffix(60)) }
             if let text, let question = Self.questionAfterWakeWord(in: text) {
                 // ¡Dijo "Claude"!
                 restartTimer?.invalidate()
@@ -490,7 +493,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
     /// Incluye variantes porque el reconocedor en español a veces escribe "Clod" o "Cloud".
     static func questionAfterWakeWord(in text: String) -> String? {
         let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es"))
-        let pattern = #"\b(claude|claud|clod|clode|cloud|claus|klaus|clot|cloe|clow)\b"#
+        // "Claude" y lo que suele entender el reconocedor en español: Claudia, Claudio, Clod, Cloud, Glod, Klaus…
+        let pattern = #"\b(?:oye\s+|hola\s+|hey\s+)?(?:[ckg]l(?:a|o|ou|au|ao)u?[dt](?:e|i|io|ia|y)?s?|claus|klaus|cloe|clow|clau|cloude|claudette)\b"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)),
               let range = Range(match.range, in: folded)

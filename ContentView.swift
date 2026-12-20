@@ -65,6 +65,14 @@ struct ContentView: View {
                     .padding()
                 }
 
+                if assistant.state == .waiting && !assistant.heard.isEmpty {
+                    Text("Oigo: «\(assistant.heard)»")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .padding(.horizontal)
+                }
+
                 if let error = assistant.errorMessage {
                     Text(error)
                         .font(.footnote)
@@ -122,6 +130,7 @@ struct ContentView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     assistant.consumePendingListen()
+                    Task { await glasses.connectButton() }
                 }
             }
             .onChange(of: glasses.buttonReady) { _, ready in
@@ -222,6 +231,7 @@ struct SettingsView: View {
                                 Task { await glasses.requestCameraPermission() }
                             }
                         }
+                        LabeledContent("Botón de las gafas", value: glasses.buttonStatus)
                         Toggle("Usar la cámara", isOn: $cameraEnabled)
                         Toggle("Foto en todas las preguntas (más lento)", isOn: $alwaysCamera)
                         Button("Probar: tomar una foto") {
