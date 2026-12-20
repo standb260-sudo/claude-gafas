@@ -228,7 +228,12 @@ final class GlassesCamera: ObservableObject {
                     Task { @MainActor in self?.finishPhoto(nil) }
                     return
                 }
-                collector.fail(error.localizedDescription)
+                let text = "\(error)"
+                if text.localizedCaseInsensitiveContains("local network") || error.localizedDescription.contains("Local Network") {
+                    collector.fail("Falta el permiso de Red local: Ajustes del iPhone → Privacidad y seguridad → Red local → activa Claude Gafas.")
+                } else {
+                    collector.fail(error.localizedDescription)
+                }
             }.store(in: tokens)
             cameraTokens = tokens
             camera = newCamera

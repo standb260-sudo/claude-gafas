@@ -348,6 +348,17 @@ struct SettingsView: View {
                     Text("Claude busca en internet cuando no sabe algo o necesita datos actuales (noticias, precios, clima, horarios…). Cada búsqueda cuesta alrededor de 1 centavo de dólar de tu saldo de la API.")
                 }
 
+                Section {
+                    ForEach(Usage.Kind.allCases, id: \.self) { kind in
+                        LabeledContent(kind.rawValue, value: "\(Usage.count(kind))")
+                    }
+                    LabeledContent("Costo de búsquedas", value: String(format: "≈ $%.2f", Usage.searchCostDollars))
+                } header: {
+                    Text("Consumo del mes")
+                } footer: {
+                    Text("El gasto exacto de Claude y ElevenLabs lo ves en console.anthropic.com y elevenlabs.io. Con Haiku, cada pregunta normal cuesta una fracción de centavo; las fotos y las búsquedas cuestan más.")
+                }
+
                 Section("Modelo") {
                     Picker("Modelo", selection: $model) {
                         Text("Haiku (más rápido)").tag("claude-haiku-5-5")

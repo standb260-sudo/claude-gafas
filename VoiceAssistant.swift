@@ -380,6 +380,9 @@ final class VoiceAssistant: NSObject, ObservableObject {
             let newRequest = SFSpeechAudioBufferRecognitionRequest()
             newRequest.shouldReportPartialResults = true
             newRequest.taskHint = mode == .wakeWord ? .search : .dictation
+            // Palabras que el reconocedor debe esperar (mejora nombres propios).
+            newRequest.contextualStrings = ["Claude", "Oye Claude", "Santo Domingo", "República Dominicana",
+                                            "Meta", "Ray-Ban", "ElevenLabs", "Anthropic", "iPhone", "WhatsApp"]
             // Reconocimiento dentro del iPhone: más rápido y funciona con mala señal.
             if recognizer.supportsOnDeviceRecognition {
                 newRequest.requiresOnDeviceRecognition = true
@@ -561,6 +564,25 @@ final class VoiceAssistant: NSObject, ObservableObject {
         }
     }
 
+    /// Momento en que terminaste de hablar (para medir cuánto tarda cada paso).
+    private var questionEndedAt = Date()
+    private func elapsed() -> String { String(format: "+%.1f s", Date().timeIntervalSince(questionEndedAt)) }
+    private var lastQuestion = ""
+    private var lastQuestionAt = Date.distantPast
+
+    /// ¿Vale la pena mandar esto a Claude? Evita ruido, frases sueltas y repeticiones.
+    static func isValidQuestion(_ text: String) -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 3 else { return false }
+        let words = clean.split(separator: " ")
+        // Una sola palabra solo vale si es una pregunta corta conocida ("¿por qué?", "repite"…).
+        if words.count == 1 {
+            let w = clean.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+            return ["porque", "por que", "repite", "otra", "gracias", "continua", "sigue", "explicame"].contains { w.hasPrefix($0) }
+        }
+        return true
+    }
+
     func finishListening() {
         guard state == .listening else { return }
         log("Fin de escucha. Texto: «\(transcript)»")
@@ -570,6 +592,20 @@ final class VoiceAssistant: NSObject, ObservableObject {
         var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         // Si solo dijiste "Claude" (o "Cloud"…), no es una pregunta.
         if Self.questionAfterWakeWord(in: text) == "" && text.split(separator: " ").count <= 2 { text = "" }
+        if !text.isEmpty && !Self.isValidQuestion(text) {
+            log("Descarto «\(text)»: no parece una pregunta")
+            text = ""
+        }
+        if !text.isEmpty && text == lastQuestion && Date().timeIntervalSince(lastQuestionAt) < 4 {
+            log("Descarto pregunta repetida")
+            text = ""
+        }
+        if !text.isEmpty {
+            lastQuestion = text
+            lastQuestionAt = Date()
+            questionEndedAt = Date()
+            Usage.add(.questions)
+        }
         play(text.isEmpty ? .cancel : .sent)
         guard !text.isEmpty else {
             forcePhoto = false
@@ -659,9 +695,13 @@ final class VoiceAssistant: NSObject, ObservableObject {
             log("Tomando foto…")
             do {
                 message.imageJPEG = try await Self.withTimeout(seconds: 15) { try await camera.capturePhoto() }
-                log("Foto lista")
+                log("Foto lista (\(elapsed()))")
+                Usage.add(.photos)
             } catch {
                 log("Foto falló: \(error.localizedDescription)")
+                if error.localizedDescription.contains("Local Network") {
+                    errorMessage = "La cámara necesita el permiso de Red local: Ajustes del iPhone → Privacidad y seguridad → Red local → activa Claude Gafas."
+                }
                 if Task.isCancelled { return }
                 message = ClaudeClient.Message(
                     role: "user",
@@ -680,14 +720,17 @@ final class VoiceAssistant: NSObject, ObservableObject {
         let model = UserDefaults.standard.string(forKey: "model") ?? ClaudeClient.defaultModel
         var client = ClaudeClient(apiKey: KeychainStore.load() ?? "", model: model)
         client.onSearch = {
-            Task { @MainActor in log("Buscando en internet…") }
+            Task { @MainActor in
+                log("Buscando en internet…")
+                Usage.add(.searches)
+            }
         }
 
         do {
             var first = true
             do {
                 for try await chunk in client.stream(messages: history) {
-                    if first { log("Llegó la respuesta"); first = false }
+                    if first { log("Llegó la respuesta (\(elapsed()))"); first = false }
                     reply += chunk
                     pendingSpeech += chunk
                     speakCompleteSentences()
@@ -697,7 +740,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 log("Búsqueda no disponible, respondo sin buscar (\(detail.prefix(80)))")
                 client.useWebSearch = false
                 for try await chunk in client.stream(messages: history) {
-                    if first { log("Llegó la respuesta"); first = false }
+                    if first { log("Llegó la respuesta (\(elapsed()))"); first = false }
                     reply += chunk
                     pendingSpeech += chunk
                     speakCompleteSentences()
@@ -765,7 +808,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
             .replacingOccurrences(of: "#", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        if utterancesInFlight == 0 { log("Hablando…") }
+        if utterancesInFlight == 0 { log("Hablando… (\(elapsed()))") }
+        if useNaturalVoiceSetting { Usage.add(.voiceChars, clean.count) }
         utterancesInFlight += 1
         state = .speaking
         if useNaturalVoice(), let player = speechPlayer {
@@ -785,6 +829,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
         switchToPlaybackIfNeeded()
         synthesizer.speak(Self.makeUtterance(clean))
     }
+
+    private var useNaturalVoiceSetting: Bool { NaturalVoice.isEnabled && !naturalVoiceFailed }
 
     /// ¿Usar la voz de ElevenLabs? Necesita el micrófono/altavoz de la app encendido.
     private func useNaturalVoice() -> Bool {
