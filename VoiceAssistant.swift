@@ -346,6 +346,13 @@ final class VoiceAssistant: NSObject, ObservableObject {
     }
 
     func startListening(_ mode: ListenMode) {
+        // Si iOS abrió la app en segundo plano antes de que tú la abrieras, no se puede encender
+        // el micrófono todavía: se hará al abrir la app (evita los "Micrófono falló" del arranque).
+        if !engineBuilt && UIApplication.shared.applicationState == .background {
+            log("Esperando a que abras la app para encender el micrófono")
+            state = .idle
+            return
+        }
         guard let key = KeychainStore.load(), !key.isEmpty else {
             errorMessage = "Primero pega tu API key en Ajustes (rueda de arriba)."
             state = .idle
@@ -817,7 +824,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 guard let self else { return }
                 if let error {
                     log("Voz natural falló: \(error.localizedDescription). Uso la voz del iPhone.")
-                    self.naturalVoiceFailed = true
+                    // Solo se desactiva si el error es permanente (clave, plan…); si no, la próxima frase lo reintenta.
+                    if NaturalVoice.isPermanent(error) { self.naturalVoiceFailed = true }
                     self.errorMessage = "Voz natural: \(error.localizedDescription)"
                     self.synthesizer.speak(Self.makeUtterance(clean))  // termina con utteranceEnded
                 } else {

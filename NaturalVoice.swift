@@ -28,12 +28,20 @@ final class NaturalVoice {
     static let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
 
     private var chain: Task<Void, Never>?
+    private var lastFetch: Task<Data, Error>?
     private var generation = 0
 
     /// Pone una frase en la cola. `onDone` se llama cuando termina de sonar (o si falla, con el error).
     func enqueue(_ text: String, player: AVAudioPlayerNode, onDone: @escaping (Error?) -> Void) {
         let myGeneration = generation
-        let fetch = Task { try await Self.synthesize(text) }
+        // Las frases se piden de una en una (como mucho una por adelantado mientras suena la anterior):
+        // el plan de ElevenLabs limita cuántas peticiones simultáneas se pueden hacer.
+        let previousFetch = lastFetch
+        let fetch = Task { () throws -> Data in
+            _ = try? await previousFetch?.value
+            return try await Self.synthesizeWithRetry(text)
+        }
+        lastFetch = fetch
         let previous = chain
         chain = Task { [weak self] in
             await previous?.value
@@ -62,7 +70,27 @@ final class NaturalVoice {
         generation += 1
         chain?.cancel()
         chain = nil
+        lastFetch?.cancel()
+        lastFetch = nil
         player?.stop()
+    }
+
+    /// Si ElevenLabs dice "demasiadas peticiones" (429), espera un momento y reintenta.
+    private static func synthesizeWithRetry(_ text: String) async throws -> Data {
+        for attempt in 0..<3 {
+            do {
+                return try await synthesize(text)
+            } catch VoiceError.http(429, _) where attempt < 2 {
+                try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 600_000_000)
+            }
+        }
+        return try await synthesize(text)
+    }
+
+    /// Errores que no se arreglan reintentando (clave mala, sin plan, voz inexistente).
+    static func isPermanent(_ error: Error) -> Bool {
+        if case VoiceError.http(let code, _) = error { return [401, 402, 403, 404].contains(code) }
+        return false
     }
 
     private static func synthesize(_ text: String) async throws -> Data {
