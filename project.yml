@@ -23,7 +23,11 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        UIBackgroundModes: [audio, bluetooth-central, bluetooth-peripheral, processing]
+        # external-accessory + com.meta.ar.wearable = video de la cámara por Bluetooth Classic
+        # (funciona con la app cerrada y sin Wi-Fi), igual que VisionClaude.
+        UIBackgroundModes: [audio, bluetooth-central, bluetooth-peripheral, external-accessory, processing]
+        UISupportedExternalAccessoryProtocols: [com.meta.ar.wearable]
+        LSApplicationQueriesSchemes: [fb-viewapp]
         BGTaskSchedulerPermittedIdentifiers: [com.standb260.claudegafas.refresh]
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
