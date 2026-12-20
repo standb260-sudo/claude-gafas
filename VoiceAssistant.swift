@@ -84,9 +84,13 @@ final class VoiceAssistant: NSObject, ObservableObject {
         UserDefaults.standard.set(on, forKey: "handsFree")
         if on {
             if state == .idle { startListening(.wakeWord) }
-        } else if state == .waiting {
-            stopAudio()
-            state = .idle
+        } else {
+            if state == .waiting {
+                stopAudio(keepEngine: false)
+                state = .idle
+            } else if state == .idle {
+                stopEngine()
+            }
         }
     }
 
@@ -128,6 +132,65 @@ final class VoiceAssistant: NSObject, ObservableObject {
             inPlaybackMode = true
         } catch {
             // Si falla, sigue hablando por el perfil de llamada.
+        }
+    }
+
+    /// Recibe el audio del micrófono (desde el hilo de audio) y lo pasa a la escucha actual.
+    private final class MicBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var request: SFSpeechAudioBufferRecognitionRequest?
+        func set(_ r: SFSpeechAudioBufferRecognitionRequest?) { lock.lock(); request = r; lock.unlock() }
+        func append(_ buffer: AVAudioPCMBuffer) {
+            lock.lock(); let r = request; lock.unlock()
+            r?.append(buffer)
+        }
+    }
+    private let micBox = MicBox()
+    private var engineObserver: NSObjectProtocol?
+
+    /// ¿Hay que mantener el micrófono encendido entre una pregunta y otra?
+    private var keepMicOn: Bool { handsFree || continuousConversation }
+
+    private func startEngineIfNeeded() throws {
+        if audioEngine.isRunning { return }
+        try configureSession()
+        // Motor nuevo: si se reutiliza después de cambiar de Bluetooth/música a micrófono,
+        // guarda un formato viejo y iOS cierra la app.
+        audioEngine = AVAudioEngine()
+        let input = audioEngine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
+              input.inputFormat(forBus: 0).sampleRate > 0 else {
+            throw NSError(domain: "ClaudeGafas", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "El micrófono de las gafas no está listo. Prueba otra vez."])
+        }
+        let box = micBox
+        // format: nil = el formato real del micrófono en este momento.
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            box.append(buffer)
+        }
+        audioEngine.prepare()
+        try audioEngine.start()
+
+        // Si cambia el audio (se conectan/desconectan las gafas), se rearma el micrófono.
+        if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
+        engineObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.stopEngine()
+                if self.state == .waiting || self.state == .listening {
+                    self.startListening(self.state == .waiting ? .wakeWord : .question)
+                }
+            }
+        }
+    }
+
+    private func stopEngine() {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+            audioEngine.inputNode.removeTap(onBus: 0)
         }
     }
 
@@ -188,22 +251,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
             }
             request = newRequest
 
-            // Motor de audio nuevo en cada escucha: si se reutiliza después de cambiar de
-            // Bluetooth/música a micrófono, guarda un formato viejo y iOS cierra la app.
-            audioEngine = AVAudioEngine()
-            let input = audioEngine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0,
-                  input.inputFormat(forBus: 0).sampleRate > 0 else {
-                throw NSError(domain: "ClaudeGafas", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "El micrófono de las gafas no está listo. Prueba otra vez."])
-            }
-            // format: nil = el formato real del micrófono en este momento (evita el cierre por formato distinto).
-            input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-                newRequest.append(buffer)
-            }
-            audioEngine.prepare()
-            try audioEngine.start()
+            // El micrófono se enciende una vez y queda encendido mientras haga falta:
+            // iOS no deja volver a encenderlo con la app en segundo plano.
+            try startEngineIfNeeded()
+            micBox.set(newRequest)
 
             recognitionTask = recognizer.recognitionTask(with: newRequest) { [weak self] result, error in
                 let text = result?.bestTranscription.formattedString
@@ -314,6 +365,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if handsFree {
                 startListening(.wakeWord)
             } else {
+                stopEngine()
                 state = .idle
             }
             return
@@ -321,10 +373,11 @@ final class VoiceAssistant: NSObject, ObservableObject {
         currentTask = Task { await ask(text) }
     }
 
-    private func stopAudio() {
-        if audioEngine.isRunning {
-            audioEngine.stop()
-            audioEngine.inputNode.removeTap(onBus: 0)
+    /// Termina la escucha actual. El micrófono sigue encendido en Manos libres / conversación continua.
+    private func stopAudio(keepEngine: Bool? = nil) {
+        micBox.set(nil)
+        if !(keepEngine ?? keepMicOn) {
+            stopEngine()
         }
         request?.endAudio()
         request = nil
@@ -337,7 +390,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
         restartTimer?.invalidate()
         currentTask?.cancel()
         currentTask = nil
-        stopAudio()
+        stopAudio(keepEngine: handsFree)
         stopSpeaking()
         streamFinished = true
         state = .idle
@@ -424,6 +477,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             } else if self.handsFree {
                 self.startListening(.wakeWord)
             } else {
+                self.stopEngine()
                 self.state = .idle
             }
         }

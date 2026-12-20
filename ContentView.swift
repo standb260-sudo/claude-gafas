@@ -247,7 +247,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Voz")
                 } footer: {
-                    Text("Para una voz mucho más natural, descarga una voz Premium: Ajustes del iPhone → Accesibilidad → Contenido leído → Voces → Español → elige una que diga «Premium» o «Mejorada» y descárgala. Luego vuelve aquí. «Audio de alta calidad» hace que la voz suene como música en vez de como una llamada; si notas cortes en las gafas, desactívalo.")
+                    Text("Para una voz mucho más natural, descarga una voz Premium: Ajustes del iPhone → Accesibilidad → Contenido leído → Voces → Español → elige una que diga «Premium» o «Mejorada» y descárgala. Luego vuelve aquí. «Audio de alta calidad» hace que la voz suene como música en vez de como una llamada. En Manos libres no se usa, porque el micrófono tiene que quedarse encendido para escucharte con la app cerrada.")
                 }
 
                 Section("Modelo") {
