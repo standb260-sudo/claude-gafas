@@ -185,6 +185,7 @@ struct SettingsView: View {
     @AppStorage("model") private var model: String = ClaudeClient.defaultModel
     @AppStorage("continuous") private var continuous = true
     @AppStorage("thinkingSound") private var thinkingSound = true
+    @ObservedObject private var debug = DebugLog.shared
     @AppStorage("voiceId") private var voiceId = ""
     @AppStorage("rate") private var rate = 0.52
     @AppStorage("hqAudio") private var hqAudio = true
@@ -276,6 +277,21 @@ struct SettingsView: View {
                     Text("Voz")
                 } footer: {
                     Text("Para una voz mucho más natural, descarga una voz Premium: Ajustes del iPhone → Accesibilidad → Contenido leído → Voces → Español → elige una que diga «Premium» o «Mejorada» y descárgala. Luego vuelve aquí. «Audio de alta calidad» hace que la voz suene como música en vez de como una llamada. En Manos libres no se usa, porque el micrófono tiene que quedarse encendido para escucharte con la app cerrada.")
+                }
+
+                Section {
+                    ScrollView {
+                        Text(debug.text.isEmpty ? "Todavía no hay nada." : debug.text)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(height: 220)
+                    Button("Copiar registro") { UIPasteboard.general.string = debug.text }
+                } header: {
+                    Text("Registro")
+                } footer: {
+                    Text("Lo que hizo la app, paso a paso. «[fondo]» = con la app cerrada o el iPhone bloqueado.")
                 }
 
                 Section("Modelo") {

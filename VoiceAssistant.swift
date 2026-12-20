@@ -380,6 +380,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 }
             }
         } catch {
+            log("Micrófono falló: \(error.localizedDescription)")
             stopAudio(keepEngine: false)
             state = .idle
             if handsFree {
@@ -418,11 +419,13 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 guard let self else { return }
                 switch type {
                 case .began:
+                    log("Otra app tomó el audio")
                     self.silenceTimer?.invalidate()
                     self.restartTimer?.invalidate()
                     self.stopAudio(keepEngine: false)
                     if self.state == .waiting || self.state == .listening { self.state = .idle }
                 case .ended:
+                    log("El audio volvió")
                     if self.handsFree && self.state == .idle {
                         self.micRetries = 0
                         self.recentRestarts.removeAll()
@@ -453,6 +456,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if let text { heard = String(text.suffix(60)) }
             if let text, let question = Self.questionAfterWakeWord(in: text) {
                 // ¡Dijo "Claude"!
+                log("Oí «Claude». Pregunta hasta ahora: «\(question)»")
                 restartTimer?.invalidate()
                 play(.listen)
                 state = .listening
@@ -517,6 +521,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     func finishListening() {
         guard state == .listening else { return }
+        log("Fin de escucha. Texto: «\(transcript)»")
         silenceTimer?.invalidate()
         stopAudio()
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -560,6 +565,21 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     // MARK: - Claude
 
+    /// Corta una tarea si tarda demasiado (la cámara puede colgarse con el iPhone bloqueado).
+    static func withTimeout<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw NSError(domain: "ClaudeGafas", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "la cámara tardó demasiado"])
+            }
+            let result = try await group.next()!
+            group.cancelAll()
+            return result
+        }
+    }
+
     /// ¿La pregunta necesita ver lo que tienes delante?
     static func needsVision(_ text: String) -> Bool {
         if UserDefaults.standard.bool(forKey: "photoEveryQuestion") { return true }
@@ -582,14 +602,18 @@ final class VoiceAssistant: NSObject, ObservableObject {
         var message = ClaudeClient.Message(role: "user", content: text)
         let camera = GlassesCamera.shared
         let cameraOn = UserDefaults.standard.object(forKey: "cameraEnabled") as? Bool ?? true
+        log("Enviando a Claude…")
         let wantsPhoto = forcePhoto || Self.needsVision(text)
         forcePhoto = false
         if cameraOn && camera.isRegistered && wantsPhoto {
             state = .looking
             startThinkingPulse()
+            log("Tomando foto…")
             do {
-                message.imageJPEG = try await camera.capturePhoto()
+                message.imageJPEG = try await Self.withTimeout(seconds: 15) { try await camera.capturePhoto() }
+                log("Foto lista")
             } catch {
+                log("Foto falló: \(error.localizedDescription)")
                 if Task.isCancelled { return }
                 message = ClaudeClient.Message(
                     role: "user",
@@ -609,7 +633,9 @@ final class VoiceAssistant: NSObject, ObservableObject {
         let client = ClaudeClient(apiKey: KeychainStore.load() ?? "", model: model)
 
         do {
+            var first = true
             for try await chunk in client.stream(messages: history) {
+                if first { log("Llegó la respuesta"); first = false }
                 reply += chunk
                 pendingSpeech += chunk
                 speakCompleteSentences()
@@ -622,6 +648,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 history.removeLast()
             }
             streamFinished = true
+            log("Error con Claude: \(error.localizedDescription)")
             if !(error is CancellationError) && !Task.isCancelled {
                 errorMessage = "Error con Claude: \(error.localizedDescription)"
                 state = .idle
@@ -632,6 +659,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     /// Qué hacer cuando termina de hablar.
     private func afterReply() {
+        log("Terminó de hablar")
         Task { @MainActor in
             // Pequeña pausa para no grabar el final de su propia voz.
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -674,6 +702,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             .replacingOccurrences(of: "#", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        if utterancesInFlight == 0 { log("Hablando…") }
         utterancesInFlight += 1
         state = .speaking
         switchToPlaybackIfNeeded()
