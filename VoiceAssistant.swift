@@ -673,11 +673,23 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
         do {
             var first = true
-            for try await chunk in client.stream(messages: history) {
-                if first { log("Llegó la respuesta"); first = false }
-                reply += chunk
-                pendingSpeech += chunk
-                speakCompleteSentences()
+            do {
+                for try await chunk in client.stream(messages: history) {
+                    if first { log("Llegó la respuesta"); first = false }
+                    reply += chunk
+                    pendingSpeech += chunk
+                    speakCompleteSentences()
+                }
+            } catch ClaudeClient.ClientError.searchUnavailable(let detail) {
+                // La búsqueda falló: se responde igual, sin buscar.
+                log("Búsqueda no disponible, respondo sin buscar (\(detail.prefix(80)))")
+                client.useWebSearch = false
+                for try await chunk in client.stream(messages: history) {
+                    if first { log("Llegó la respuesta"); first = false }
+                    reply += chunk
+                    pendingSpeech += chunk
+                    speakCompleteSentences()
+                }
             }
             history.append(ClaudeClient.Message(role: "assistant", content: reply))
             streamFinished = true

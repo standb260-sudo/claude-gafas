@@ -11,9 +11,12 @@ struct ClaudeClient {
 
     enum ClientError: LocalizedError {
         case http(Int, String)
+        case searchUnavailable(String)
 
         var errorDescription: String? {
             switch self {
+            case .searchUnavailable(let body):
+                return "Búsqueda no disponible: \(body.prefix(150))"
             case .http(let code, let body):
                 if code == 401 { return "La API key no es válida. Revísala en Ajustes." }
                 if code == 0 { return body }
@@ -49,6 +52,8 @@ struct ClaudeClient {
     var model: String = ClaudeClient.defaultModel
     /// Se llama cuando Claude empieza a buscar en internet.
     var onSearch: (@Sendable () -> Void)? = nil
+    /// Se desactiva para reintentar sin búsqueda si la búsqueda da error.
+    var useWebSearch = true
 
     /// Solo se envía la foto más reciente, para que cada pregunta sea rápida y barata.
     static func encode(_ messages: [Message]) -> [[String: Any]] {
@@ -92,11 +97,9 @@ struct ClaudeClient {
                         "messages": Self.encode(messages)
                     ]
                     // Búsqueda en internet (herramienta oficial de la API): Claude decide cuándo buscar.
-                    if UserDefaults.standard.object(forKey: "webSearch") as? Bool ?? true {
-                        var location: [String: Any] = ["type": "approximate", "timezone": TimeZone.current.identifier]
-                        if let country = Locale.current.region?.identifier, country.count == 2 {
-                            location["country"] = country
-                        }
+                    if useWebSearch && UserDefaults.standard.object(forKey: "webSearch") as? Bool ?? true {
+                        // Solo la zona horaria: la búsqueda no acepta todos los países (p. ej. "DO").
+                        let location: [String: Any] = ["type": "approximate", "timezone": TimeZone.current.identifier]
                         body["tools"] = [[
                             "type": "web_search_20250305",
                             "name": "web_search",
@@ -111,6 +114,9 @@ struct ClaudeClient {
                     if status != 200 {
                         var text = ""
                         for try await line in bytes.lines { text += line }
+                        if status == 400 && useWebSearch && text.contains("web_search") {
+                            throw ClientError.searchUnavailable(text)
+                        }
                         throw ClientError.http(status, text)
                     }
 
