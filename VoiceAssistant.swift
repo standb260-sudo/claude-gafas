@@ -633,7 +633,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
             " esto", "qué es eso", "mira ", "mira,", "mira.", "qué ves", "que ves", "lo que veo",
             "estoy viendo", "estoy mirando", "tengo delante", "tengo enfrente", "frente a mí",
             "léeme", "leeme", "lee esto", "lee el", "lee la", "letrero", "cartel", "etiqueta",
-            "este menú", "traduce esto", "toma una foto", "tómale una foto", "qué color es esto"
+            "este menú", "traduce", "tradúce", "toma una foto", "tómale una foto", "qué color es esto",
+            " eso ", " eso?", " eso.", "pantalla", "qué dice", "qué pone", "lo que tengo"
         ]
         return triggers.contains { folded.contains($0) }
     }

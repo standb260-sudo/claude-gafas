@@ -207,8 +207,9 @@ final class GlassesCamera: ObservableObject {
         let startCount: Int
         if camera == nil {
             let session = try await startedSession(selector: selector)
-            // 720x1280 a 30 fps (Wi-Fi), como VisionClaude: deja leer letras pequeñas.
-            let config = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 30)
+            // Video por Bluetooth (504x896, 15 fps): funciona con la app cerrada y sin pedir Wi-Fi.
+            // La foto que se manda a Claude es una foto de verdad (nítida), no este video.
+            let config = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)
             guard let newCamera = try session.addCamera(config: config) else {
                 throw CameraError.noGlasses
             }
