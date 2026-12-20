@@ -30,6 +30,8 @@ struct ClaudeClient {
     (normalmente de 1 a 3 frases), sin listas, sin markdown, sin emojis y sin enlaces. \
     Si el mensaje trae una foto, es lo que el usuario está viendo ahora mismo con sus gafas: \
     descríbela o úsala para responder como si lo estuvieras viendo con él. \
+    Si la pregunta necesita datos actuales o que no sabes (noticias, precios, resultados, horarios, \
+    el clima, lugares), búscalo en internet y responde con lo que encuentres, breve y sin leer enlaces. \
     El usuario te llama diciendo «Claude»; el reconocimiento de voz a veces lo escribe como \
     «cloud», «clod» o «nube»: no lo menciones ni preguntes por eso, responde directamente.
     """
@@ -45,6 +47,8 @@ struct ClaudeClient {
 
     let apiKey: String
     var model: String = ClaudeClient.defaultModel
+    /// Se llama cuando Claude empieza a buscar en internet.
+    var onSearch: (@Sendable () -> Void)? = nil
 
     /// Solo se envía la foto más reciente, para que cada pregunta sea rápida y barata.
     static func encode(_ messages: [Message]) -> [[String: Any]] {
@@ -80,13 +84,26 @@ struct ClaudeClient {
                     request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
                     request.setValue("application/json", forHTTPHeaderField: "content-type")
 
-                    let body: [String: Any] = [
+                    var body: [String: Any] = [
                         "model": model,
-                        "max_tokens": 300,
+                        "max_tokens": 400,
                         "stream": true,
                         "system": Self.systemPrompt + Self.currentContext(),
                         "messages": Self.encode(messages)
                     ]
+                    // Búsqueda en internet (herramienta oficial de la API): Claude decide cuándo buscar.
+                    if UserDefaults.standard.object(forKey: "webSearch") as? Bool ?? true {
+                        var location: [String: Any] = ["type": "approximate", "timezone": TimeZone.current.identifier]
+                        if let country = Locale.current.region?.identifier, country.count == 2 {
+                            location["country"] = country
+                        }
+                        body["tools"] = [[
+                            "type": "web_search_20250305",
+                            "name": "web_search",
+                            "max_uses": 3,
+                            "user_location": location
+                        ]]
+                    }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -105,6 +122,11 @@ struct ClaudeClient {
                         else { continue }
 
                         let type = event["type"] as? String
+                        if type == "content_block_start",
+                           let block = event["content_block"] as? [String: Any],
+                           block["type"] as? String == "server_tool_use" {
+                            onSearch?()
+                        }
                         if type == "content_block_delta",
                            let delta = event["delta"] as? [String: Any],
                            let text = delta["text"] as? String {

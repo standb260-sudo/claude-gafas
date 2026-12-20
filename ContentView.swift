@@ -202,6 +202,7 @@ struct SettingsView: View {
     @AppStorage("model") private var model: String = ClaudeClient.defaultModel
     @AppStorage("continuous") private var continuous = true
     @AppStorage("thinkingSound") private var thinkingSound = true
+    @AppStorage("webSearch") private var webSearch = true
     @ObservedObject private var debug = DebugLog.shared
     @AppStorage("voiceId") private var voiceId = ""
     @AppStorage("rate") private var rate = 0.52
@@ -315,6 +316,12 @@ struct SettingsView: View {
                     Text("Registro")
                 } footer: {
                     Text("Lo que hizo la app, paso a paso. «[fondo]» = con la app cerrada o el iPhone bloqueado.")
+                }
+
+                Section {
+                    Toggle("Buscar en internet", isOn: $webSearch)
+                } footer: {
+                    Text("Claude busca en internet cuando no sabe algo o necesita datos actuales (noticias, precios, clima, horarios…). Cada búsqueda cuesta alrededor de 1 centavo de dólar de tu saldo de la API.")
                 }
 
                 Section("Modelo") {

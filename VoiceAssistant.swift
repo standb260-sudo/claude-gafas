@@ -666,7 +666,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
         if history.count > 20 { history.removeFirst(history.count - 20) }
 
         let model = UserDefaults.standard.string(forKey: "model") ?? ClaudeClient.defaultModel
-        let client = ClaudeClient(apiKey: KeychainStore.load() ?? "", model: model)
+        var client = ClaudeClient(apiKey: KeychainStore.load() ?? "", model: model)
+        client.onSearch = {
+            Task { @MainActor in log("Buscando en internet…") }
+        }
 
         do {
             var first = true
