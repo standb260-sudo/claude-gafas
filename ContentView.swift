@@ -17,6 +17,12 @@ struct ContentView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
+                if glasses.buttonReady {
+                    Label("Botón de las gafas: 1 toque = hablar · 2 toques = con foto", systemImage: "hand.tap")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+
                 Toggle(isOn: Binding(
                     get: { assistant.handsFree },
                     set: { assistant.setHandsFree($0) }
@@ -118,6 +124,9 @@ struct ContentView: View {
                     assistant.consumePendingListen()
                 }
             }
+            .onChange(of: glasses.buttonReady) { _, ready in
+                if ready && scenePhase == .active { assistant.prepareMic() }
+            }
             .onChange(of: assistant.listenWhenActive) { _, pending in
                 if pending && scenePhase == .active {
                     assistant.consumePendingListen()
@@ -166,6 +175,7 @@ struct SettingsView: View {
     @State private var apiKey: String = KeychainStore.load() ?? ""
     @AppStorage("model") private var model: String = ClaudeClient.defaultModel
     @AppStorage("continuous") private var continuous = true
+    @AppStorage("thinkingSound") private var thinkingSound = true
     @AppStorage("voiceId") private var voiceId = ""
     @AppStorage("rate") private var rate = 0.52
     @AppStorage("hqAudio") private var hqAudio = true
@@ -190,6 +200,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Conversación continua", isOn: $continuous)
+                    Toggle("Sonido mientras piensa", isOn: $thinkingSound)
                     VStack(alignment: .leading) {
                         Text("Enviar tras \(silencePause, specifier: "%.1f") s de silencio")
                         Slider(value: $silencePause, in: 0.6...2.0, step: 0.1)

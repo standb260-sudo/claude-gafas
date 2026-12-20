@@ -18,6 +18,8 @@ targets:
         product: MWDATCore
       - package: MWDAT
         product: MWDATCamera
+      - package: MWDAT
+        product: MWDATInputs
     entitlements:
       path: App/ClaudeGafas.entitlements
       properties:

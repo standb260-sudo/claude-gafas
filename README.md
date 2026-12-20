@@ -33,3 +33,9 @@ Sin esos secretos, el workflow solo comprueba que el código compila.
 - Por defecto usa Claude Haiku (rápido). Puedes cambiar a Sonnet en Ajustes.
 - Manos libres: di «Claude, …» y tu pregunta (también con la pantalla apagada). Conversación continua opcional.
 - Cámara (Fase 2): con el kit oficial de Meta (Wearables Device Access Toolkit 1.2.0). Cuando la pregunta lo necesita («¿qué es esto?», «léeme este cartel») la app toma una foto con las gafas y se la manda a Claude. Requiere el Modo desarrollador en la app Meta AI y conectar la app en Ajustes → Cámara de las gafas.
+
+## Créditos
+
+El botón de las gafas (1 toque = hablar, 2 toques = con foto), las fotos nítidas con `capturePhoto` y los sonidos
+se inspiran en [VisionClaude — edición para lentes](https://github.com/marqdomi/visionclaude-glasses)
+(licencia MIT), de @marqdomi, @nathanbolda y @mrdulasolutions.

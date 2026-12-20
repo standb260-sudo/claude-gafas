@@ -1,6 +1,7 @@
 import Foundation
 import MWDATCamera
 import MWDATCore
+import MWDATInputs
 import SwiftUI
 import UIKit
 
@@ -40,6 +41,14 @@ final class GlassesCamera: ObservableObject {
     private let collector = FrameCollector()
     private var idleTask: Task<Void, Never>?
 
+    /// Botón de las gafas: una pulsación = hablar; doble pulsación = hablar con foto.
+    var onTalkPressed: (() -> Void)?
+    var onLookPressed: (() -> Void)?
+    @Published private(set) var buttonReady = false
+    private var inputs: Inputs?
+    private var inputsTask: Task<Void, Never>?
+    private var photoWaiter: CheckedContinuation<Data?, Never>?
+
     private var configured = false
     private var deviceSelector: AutoDeviceSelector?
     private var session: DeviceSession?
@@ -65,7 +74,10 @@ final class GlassesCamera: ObservableObject {
         observers.append(Task { [weak self] in
             for await state in wearables.registrationStateStream() {
                 self?.registrationState = state
-                if state == .registered { await self?.refreshPermission() }
+                if state == .registered {
+                    await self?.refreshPermission()
+                    await self?.connectButton()
+                }
             }
         })
         observers.append(Task { [weak self] in
@@ -83,9 +95,41 @@ final class GlassesCamera: ObservableObject {
         observers.append(Task { [weak self] in
             for await device in selector.activeDeviceStream() {
                 self?.hasActiveDevice = device != nil
+                if device != nil { await self?.connectButton() } else { self?.buttonReady = false }
             }
         })
         Task { await refreshPermission() }
+    }
+
+    // MARK: - Botón de las gafas
+
+    /// Abre una sesión con las gafas y escucha su botón de captura.
+    func connectButton() async {
+        guard configured, isRegistered, hasActiveDevice, inputs == nil, let selector = deviceSelector else { return }
+        do {
+            let session = try await startedSession(selector: selector)
+            let config = InputsConfiguration(sources: [.captureButton], consumeBack: false)
+            guard let newInputs = try session.addInputs(configuration: config) else { return }
+            inputs = newInputs
+            buttonReady = true
+            inputsTask?.cancel()
+            inputsTask = Task { [weak self] in
+                for await event in newInputs.events {
+                    if case .capture(let press, _, _) = event {
+                        switch press {
+                        case .doublePress: self?.onLookPressed?()
+                        case .shortPress: self?.onTalkPressed?()
+                        default: break
+                        }
+                    }
+                }
+                // El flujo terminó (gafas apagadas, error): se volverá a conectar cuando vuelvan.
+                self?.inputs = nil
+                self?.buttonReady = false
+            }
+        } catch {
+            buttonReady = false
+        }
     }
 
     // MARK: - Registro y permisos (se hacen una vez, desde Ajustes)
@@ -145,8 +189,9 @@ final class GlassesCamera: ObservableObject {
         let startCount: Int
         if camera == nil {
             let session = try await startedSession(selector: selector)
-            // Configuración por defecto del kit (imágenes ya decodificadas, calidad media, 30 fps).
-            guard let newCamera = try session.addCamera(config: StreamConfiguration()) else {
+            // 720x1280 a 30 fps (Wi-Fi), como VisionClaude: deja leer letras pequeñas.
+            let config = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 30)
+            guard let newCamera = try session.addCamera(config: config) else {
                 throw CameraError.noGlasses
             }
             collector.reset()
@@ -156,7 +201,14 @@ final class GlassesCamera: ObservableObject {
                 guard let image = frame.makeUIImage() else { return }
                 collector.add(image)
             }.store(in: tokens)
-            newCamera.stream.errorPublisher.listen { error in
+            newCamera.stream.photoDataPublisher.listen { [weak self] photo in
+                Task { @MainActor in self?.finishPhoto(photo.data) }
+            }.store(in: tokens)
+            newCamera.stream.errorPublisher.listen { [weak self] error in
+                if error == .photoCaptureFailed {
+                    Task { @MainActor in self?.finishPhoto(nil) }
+                    return
+                }
                 collector.fail(error.localizedDescription)
             }.store(in: tokens)
             cameraTokens = tokens
@@ -179,14 +231,55 @@ final class GlassesCamera: ObservableObject {
             if collector.count >= needed { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        guard let image = collector.latest else {
+        guard let frame = collector.latest else {
             closeCamera()
             throw CameraError.timeout
         }
-        lastPhoto = image
+        // Foto de verdad (nítida); si tarda o falla, se usa el fotograma del video.
+        if let photo = await stillPhoto(), let image = UIImage(data: photo) {
+            lastPhoto = image
+            scheduleIdleClose()
+            return Self.resizedJPEG(image) ?? photo
+        }
+        lastPhoto = frame
         scheduleIdleClose()
-        guard let jpeg = image.jpegData(compressionQuality: 0.7) else { throw CameraError.noFrame }
+        guard let jpeg = frame.jpegData(compressionQuality: 0.8) else { throw CameraError.noFrame }
         return jpeg
+    }
+
+    private func stillPhoto(timeout: TimeInterval = 6) async -> Data? {
+        guard let stream = camera?.stream, photoWaiter == nil else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            photoWaiter = continuation
+            guard stream.capturePhoto(format: .jpeg) else {
+                finishPhoto(nil)
+                return
+            }
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                self?.finishPhoto(nil)
+            }
+        }
+    }
+
+    private func finishPhoto(_ data: Data?) {
+        let waiter = photoWaiter
+        photoWaiter = nil
+        waiter?.resume(returning: data)
+    }
+
+    /// Reduce la foto a 1568 px como máximo: Claude la ve igual de bien y llega antes.
+    private static func resizedJPEG(_ image: UIImage) -> Data? {
+        let w = image.size.width * image.scale, h = image.size.height * image.scale
+        let scale = min(1, 1568 / max(w, h))
+        guard scale < 1 else { return image.jpegData(compressionQuality: 0.85) }
+        let size = CGSize(width: (w * scale).rounded(), height: (h * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return resized.jpegData(compressionQuality: 0.85)
     }
 
     private func scheduleIdleClose() {
@@ -201,6 +294,7 @@ final class GlassesCamera: ObservableObject {
     /// Apaga la cámara (ahorra batería y el iPhone vuelve a su Wi-Fi).
     func closeCamera() {
         idleTask?.cancel()
+        finishPhoto(nil)
         camera?.stop()
         camera = nil
         cameraTokens.clear()
@@ -211,6 +305,9 @@ final class GlassesCamera: ObservableObject {
         if let session, session.state == .started { return session }
         session?.stop()
         session = nil
+        inputsTask?.cancel()
+        inputs = nil
+        buttonReady = false
 
         let newSession = try Wearables.shared.createSession(deviceSelector: selector)
         session = newSession

@@ -62,6 +62,30 @@ final class VoiceAssistant: NSObject, ObservableObject {
         super.init()
         synthesizer.delegate = self
         observeAudioInterruptions()
+        GlassesCamera.shared.onTalkPressed = { [weak self] in self?.glassesButton(withPhoto: false) }
+        GlassesCamera.shared.onLookPressed = { [weak self] in self?.glassesButton(withPhoto: true) }
+    }
+
+    // MARK: - Botón de las gafas (como VisionClaude)
+
+    /// La siguiente pregunta lleva foto aunque no diga "esto" (doble pulsación).
+    private var forcePhoto = false
+
+    func glassesButton(withPhoto: Bool) {
+        switch state {
+        case .listening:
+            // Segunda pulsación mientras escucha: enviar ya.
+            if withPhoto { forcePhoto = true }
+            finishListening()
+        case .looking, .thinking, .speaking:
+            // Interrumpe la respuesta y escucha otra vez.
+            stopEverything()
+            forcePhoto = withPhoto
+            startListening(.question)
+        case .idle, .waiting:
+            forcePhoto = withPhoto
+            startListening(.question)
+        }
     }
 
     // MARK: - Permisos y arranque
@@ -83,6 +107,19 @@ final class VoiceAssistant: NSObject, ObservableObject {
             micRetries = 0
             recentRestarts.removeAll()
             startListening(.wakeWord)
+        } else {
+            prepareMic()
+        }
+    }
+
+    /// Deja el micrófono listo (con la app delante) para que el botón de las gafas
+    /// funcione después con el iPhone bloqueado o en otra app.
+    func prepareMic() {
+        guard keepMicOn, state == .idle else { return }
+        do {
+            try startEngineIfNeeded()
+        } catch {
+            // Se volverá a intentar al pulsar el botón o al volver a la app.
         }
     }
 
@@ -95,7 +132,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if state == .waiting {
                 stopAudio(keepEngine: false)
                 state = .idle
-            } else if state == .idle {
+            } else if state == .idle && !keepMicOn {
                 stopEngine()
             }
         }
@@ -153,10 +190,56 @@ final class VoiceAssistant: NSObject, ObservableObject {
         }
     }
     private let micBox = MicBox()
+    private var tonePlayer: AVAudioPlayerNode?
+    private var thinkingPulse: Task<Void, Never>?
+
+    enum Tone { case listen, sent, cancel, pulse }
+
+    /// Sonidos cortos por las gafas: empieza a escuchar (sube), enviado (dos toques),
+    /// no se envió nada (baja) y un pulso suave mientras piensa.
+    func play(_ tone: Tone) {
+        guard audioEngine.isRunning, let player = tonePlayer else { return }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        let notes: [(Double, Double, Float)]  // (frecuencia, duración, volumen)
+        switch tone {
+        case .listen: notes = [(660, 0.07, 0.25), (990, 0.09, 0.25)]
+        case .sent: notes = [(880, 0.05, 0.22), (0, 0.04, 0), (880, 0.05, 0.22)]
+        case .cancel: notes = [(700, 0.08, 0.22), (440, 0.1, 0.22)]
+        case .pulse: notes = [(520, 0.12, 0.08)]
+        }
+        let total = notes.reduce(0) { $0 + $1.1 }
+        let frames = AVAudioFrameCount(total * format.sampleRate)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+              let data = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = frames
+        var i = 0
+        for (freq, duration, volume) in notes {
+            let n = Int(duration * format.sampleRate)
+            for k in 0..<n where i < Int(frames) {
+                let t = Double(k) / format.sampleRate
+                let fade = min(1, min(Double(k), Double(n - k)) / 300)  // sin chasquidos
+                data[i] = freq == 0 ? 0 : Float(sin(2 * .pi * freq * t) * fade) * volume
+                i += 1
+            }
+        }
+        player.scheduleBuffer(buffer, completionHandler: nil)
+        if !player.isPlaying { player.play() }
+    }
+
+    private func startThinkingPulse() {
+        thinkingPulse?.cancel()
+        guard UserDefaults.standard.object(forKey: "thinkingSound") as? Bool ?? true else { return }
+        thinkingPulse = Task { @MainActor in
+            while !Task.isCancelled && (self.state == .thinking || self.state == .looking) {
+                self.play(.pulse)
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+            }
+        }
+    }
     private var engineObserver: NSObjectProtocol?
 
     /// ¿Hay que mantener el micrófono encendido entre una pregunta y otra?
-    private var keepMicOn: Bool { handsFree || continuousConversation }
+    private var keepMicOn: Bool { handsFree || continuousConversation || GlassesCamera.shared.buttonReady }
 
     private func startEngineIfNeeded() throws {
         if audioEngine.isRunning { return }
@@ -176,6 +259,11 @@ final class VoiceAssistant: NSObject, ObservableObject {
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             box.append(buffer)
         }
+        let player = AVAudioPlayerNode()
+        audioEngine.attach(player)
+        audioEngine.connect(player, to: audioEngine.mainMixerNode,
+                            format: AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        tonePlayer = player
         audioEngine.prepare()
         try audioEngine.start()
 
@@ -276,6 +364,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if errorMessage?.contains("micrófono") == true { errorMessage = nil }
             if mode == .question {
                 state = .listening
+                play(.listen)
                 resetSilenceTimer(initial: true)
             } else {
                 state = .waiting
@@ -336,6 +425,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
                         self.micRetries = 0
                         self.recentRestarts.removeAll()
                         self.startListening(.wakeWord)
+                    } else {
+                        self.prepareMic()
                     }
                 default:
                     break
@@ -360,7 +451,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if let text, let question = Self.questionAfterWakeWord(in: text) {
                 // ¡Dijo "Claude"!
                 restartTimer?.invalidate()
-                AudioServicesPlaySystemSound(1113)
+                play(.listen)
                 state = .listening
                 transcript = question
                 resetSilenceTimer(initial: question.isEmpty)
@@ -425,12 +516,14 @@ final class VoiceAssistant: NSObject, ObservableObject {
         silenceTimer?.invalidate()
         stopAudio()
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        play(text.isEmpty ? .cancel : .sent)
         guard !text.isEmpty else {
+            forcePhoto = false
             // No dijo nada: fin de la conversación.
             if handsFree {
                 startListening(.wakeWord)
             } else {
-                stopEngine()
+                if !keepMicOn { stopEngine() }
                 state = .idle
             }
             return
@@ -455,7 +548,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
         restartTimer?.invalidate()
         currentTask?.cancel()
         currentTask = nil
-        stopAudio(keepEngine: handsFree)
+        stopAudio()
         stopSpeaking()
         streamFinished = true
         state = .idle
@@ -485,9 +578,11 @@ final class VoiceAssistant: NSObject, ObservableObject {
         var message = ClaudeClient.Message(role: "user", content: text)
         let camera = GlassesCamera.shared
         let cameraOn = UserDefaults.standard.object(forKey: "cameraEnabled") as? Bool ?? true
-        if cameraOn && camera.isRegistered && Self.needsVision(text) {
+        let wantsPhoto = forcePhoto || Self.needsVision(text)
+        forcePhoto = false
+        if cameraOn && camera.isRegistered && wantsPhoto {
             state = .looking
-            AudioServicesPlaySystemSound(1108)  // sonido de cámara
+            startThinkingPulse()
             do {
                 message.imageJPEG = try await camera.capturePhoto()
             } catch {
@@ -501,6 +596,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
         }
 
         state = .thinking
+        startThinkingPulse()
         history.append(message)
         // Mantiene la conversación corta para que responda rápido.
         if history.count > 20 { history.removeFirst(history.count - 20) }
@@ -542,7 +638,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             } else if self.handsFree {
                 self.startListening(.wakeWord)
             } else {
-                self.stopEngine()
+                if !self.keepMicOn { self.stopEngine() }
                 self.state = .idle
             }
         }
