@@ -61,6 +61,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
     override init() {
         super.init()
         synthesizer.delegate = self
+        observeAudioInterruptions()
     }
 
     // MARK: - Permisos y arranque
@@ -79,6 +80,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 startListening(.question)
             }
         } else if handsFree && state == .idle {
+            micRetries = 0
+            recentRestarts.removeAll()
             startListening(.wakeWord)
         }
     }
@@ -203,8 +206,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
         let session = AVAudioSession.sharedInstance()
         // .allowBluetooth = perfil HFP: usa el micrófono y los altavoces de las gafas.
         // Solo se cambia si hace falta: cambiarla en cada reinicio hace saltar el audio de las gafas.
-        if session.category != .playAndRecord || !session.categoryOptions.contains(.allowBluetooth) {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
+        // .mixWithOthers: convive con otras apps de audio (música, Meta AI) y es menos fácil que iOS nos quite el micrófono.
+        let options: AVAudioSession.CategoryOptions = [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
+        if session.category != .playAndRecord || session.categoryOptions != options {
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
         }
         try session.setActive(true, options: .notifyOthersOnDeactivation)
         if let glasses = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) {
@@ -244,8 +249,6 @@ final class VoiceAssistant: NSObject, ObservableObject {
         listenMode = mode
 
         do {
-            try configureSession()
-
             let newRequest = SFSpeechAudioBufferRecognitionRequest()
             newRequest.shouldReportPartialResults = true
             newRequest.taskHint = mode == .wakeWord ? .search : .dictation
@@ -269,6 +272,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 }
             }
 
+            micRetries = 0
+            if errorMessage?.contains("micrófono") == true { errorMessage = nil }
             if mode == .question {
                 state = .listening
                 resetSilenceTimer(initial: true)
@@ -284,9 +289,65 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 }
             }
         } catch {
-            errorMessage = "No pude usar el micrófono: \(error.localizedDescription)"
-            stopAudio()
+            stopAudio(keepEngine: false)
             state = .idle
+            if handsFree {
+                errorMessage = "El micrófono está ocupado (¿Meta AI o una llamada?). Lo intento de nuevo…"
+                scheduleMicRetry()
+            } else {
+                errorMessage = "No pude usar el micrófono: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private var micRetries = 0
+
+    /// Reintenta encender el micrófono unas cuantas veces (por ejemplo, cuando Meta AI lo suelta).
+    private func scheduleMicRetry() {
+        guard micRetries < 6 else {
+            errorMessage = "No pude recuperar el micrófono. Abre la app para que vuelva a escucharte."
+            return
+        }
+        micRetries += 1
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(micRetries) * 2_000_000_000)
+            guard self.handsFree, self.state == .idle else { return }
+            self.recentRestarts.removeAll()
+            self.startListening(.wakeWord)
+        }
+    }
+
+    /// Llamadas, Siri, Meta AI… iOS avisa cuando otra app toma o suelta el audio.
+    private func observeAudioInterruptions() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let type = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            Task { @MainActor in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.silenceTimer?.invalidate()
+                    self.restartTimer?.invalidate()
+                    self.stopAudio(keepEngine: false)
+                    if self.state == .waiting || self.state == .listening { self.state = .idle }
+                case .ended:
+                    if self.handsFree && self.state == .idle {
+                        self.micRetries = 0
+                        self.recentRestarts.removeAll()
+                        self.startListening(.wakeWord)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.audioEngine = AVAudioEngine()
+                if self.handsFree { self.state = .idle; self.startListening(.wakeWord) }
+            }
         }
     }
 
