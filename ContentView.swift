@@ -189,7 +189,8 @@ struct SettingsView: View {
     @AppStorage("voiceId") private var voiceId = ""
     @AppStorage("rate") private var rate = 0.52
     @AppStorage("hqAudio") private var hqAudio = true
-    @AppStorage("cameraEnabled") private var cameraEnabled = true
+    @AppStorage("cameraMode") private var cameraMode = "auto"
+    @AppStorage("keepCameraWarm") private var keepCameraWarm = false
     @AppStorage("photoEveryQuestion") private var alwaysCamera = false
     @AppStorage("silencePause") private var silencePause = 1.0
     @ObservedObject private var glasses = GlassesCamera.shared
@@ -233,8 +234,13 @@ struct SettingsView: View {
                             }
                         }
                         LabeledContent("Botón de las gafas", value: glasses.buttonStatus)
-                        Toggle("Usar la cámara", isOn: $cameraEnabled)
-                        Toggle("Foto en todas las preguntas (más lento)", isOn: $alwaysCamera)
+                        Picker("Cámara", selection: $cameraMode) {
+                            Text("Cuando la pido o con 2 toques").tag("auto")
+                            Text("Solo con 2 toques en las gafas").tag("button")
+                            Text("Apagada").tag("off")
+                        }
+                        Toggle("Dejar la cámara lista 1 minuto", isOn: $keepCameraWarm)
+                        Toggle("Foto en todas las preguntas", isOn: $alwaysCamera)
                         Button("Probar: tomar una foto") {
                             Task {
                                 do { _ = try await glasses.capturePhoto() } catch { glasses.lastError = error.localizedDescription }
@@ -250,7 +256,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Cámara de las gafas")
                 } footer: {
-                    Text("Antes de conectar: en la app Meta AI activa el Modo desarrollador (Ajustes → Información de la app → toca 5 veces el número de versión). Al conectar y dar permiso se abre Meta AI; acepta y vuelve aquí. Luego pregunta cosas como «Claude, ¿qué es esto?» o «Claude, léeme este cartel».")
+                    Text("La luz blanca de las gafas se enciende siempre que la cámara está activa: es un aviso de privacidad de Meta y no se puede apagar. Con «Solo con 2 toques» la cámara solo se usa cuando tú la pides; «Dejar la cámara lista» hace las fotos más rápidas, pero la luz queda encendida un minuto. Antes de conectar: en la app Meta AI activa el Modo desarrollador (Ajustes → Información de la app → toca 5 veces el número de versión). Al conectar y dar permiso se abre Meta AI; acepta y vuelve aquí. Luego pregunta cosas como «Claude, ¿qué es esto?» o «Claude, léeme este cartel».")
                 }
 
                 Section {

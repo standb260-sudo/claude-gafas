@@ -302,6 +302,11 @@ final class GlassesCamera: ObservableObject {
 
     private func scheduleIdleClose() {
         idleTask?.cancel()
+        // Por defecto la cámara (y su luz) se apaga en cuanto tiene la foto.
+        guard UserDefaults.standard.bool(forKey: "keepCameraWarm") else {
+            closeCamera()
+            return
+        }
         idleTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 60_000_000_000)
             guard !Task.isCancelled else { return }

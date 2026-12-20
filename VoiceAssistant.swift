@@ -616,14 +616,13 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     /// ¿La pregunta necesita ver lo que tienes delante?
     static func needsVision(_ text: String) -> Bool {
-        if UserDefaults.standard.bool(forKey: "photoEveryQuestion") { return true }
-        let folded = " " + text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es")) + " "
+        // Solo frases que claramente piden mirar. («está», «qué es la masa»… ya no encienden la cámara.)
+        let folded = " " + text.lowercased() + " "
         let triggers = [
-            " esto", " esta ", " este ", " eso ", " esa ", " ese ", " estos ", " estas ",
-            "mira", "ves ", " veo ", "viendo", "delante", "enfrente", "frente a mi",
-            " lee", "leeme", "letrero", "cartel", "etiqueta", "menu", "traduce",
-            "que es ", "cuanto cuesta", "de que color", "que marca", "que planta", "que animal",
-            "describe", "foto", "aqui"
+            " esto", "qué es eso", "mira ", "mira,", "mira.", "qué ves", "que ves", "lo que veo",
+            "estoy viendo", "estoy mirando", "tengo delante", "tengo enfrente", "frente a mí",
+            "léeme", "leeme", "lee esto", "lee el", "lee la", "letrero", "cartel", "etiqueta",
+            "este menú", "traduce esto", "toma una foto", "tómale una foto", "qué color es esto"
         ]
         return triggers.contains { folded.contains($0) }
     }
@@ -635,11 +634,14 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
         var message = ClaudeClient.Message(role: "user", content: text)
         let camera = GlassesCamera.shared
-        let cameraOn = UserDefaults.standard.object(forKey: "cameraEnabled") as? Bool ?? true
         log("Enviando a Claude…")
-        let wantsPhoto = forcePhoto || Self.needsVision(text)
+        // Modo de cámara: "auto" (cuando lo pides o con 2 toques), "button" (solo con 2 toques), "off".
+        let mode = UserDefaults.standard.string(forKey: "cameraMode") ?? "auto"
+        let wantsPhoto = mode != "off" && (forcePhoto
+            || UserDefaults.standard.bool(forKey: "photoEveryQuestion")
+            || (mode == "auto" && Self.needsVision(text)))
         forcePhoto = false
-        if cameraOn && camera.isRegistered && wantsPhoto {
+        if camera.isRegistered && wantsPhoto {
             state = .looking
             startThinkingPulse()
             log("Tomando foto…")
