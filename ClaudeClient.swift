@@ -34,6 +34,15 @@ struct ClaudeClient {
     «cloud», «clod» o «nube»: no lo menciones ni preguntes por eso, responde directamente.
     """
 
+    /// Fecha, hora y zona horaria del iPhone, para que Claude pueda decir la hora o el día.
+    static func currentContext() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "es")
+        formatter.dateFormat = "EEEE d 'de' MMMM 'de' yyyy, h:mm a"
+        let zone = TimeZone.current
+        return "\n\nAhora mismo es \(formatter.string(from: Date())) (hora local del usuario, zona \(zone.identifier))."
+    }
+
     let apiKey: String
     var model: String = ClaudeClient.defaultModel
 
@@ -75,7 +84,7 @@ struct ClaudeClient {
                         "model": model,
                         "max_tokens": 300,
                         "stream": true,
-                        "system": Self.systemPrompt,
+                        "system": Self.systemPrompt + Self.currentContext(),
                         "messages": Self.encode(messages)
                     ]
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)

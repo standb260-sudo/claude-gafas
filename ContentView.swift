@@ -31,6 +31,13 @@ struct ContentView: View {
                 .tint(.green)
                 .padding(.horizontal)
 
+                if assistant.handsFree && !assistant.recognizesOffline {
+                    Text("⚠️ Tu iPhone no tiene el reconocimiento de voz en español descargado, así que no podrá escucharte con la app cerrada. Ve a Ajustes → General → Teclado → Dictado y activa el español (México o EE. UU.).")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal)
+                }
+
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !assistant.transcript.isEmpty {

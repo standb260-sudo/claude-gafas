@@ -27,14 +27,18 @@ final class VoiceAssistant: NSObject, ObservableObject {
     /// Manos libres: siempre esperando la palabra "Claude".
     @Published private(set) var handsFree = UserDefaults.standard.bool(forKey: "handsFree")
 
+    /// Reconocedor de voz en español que funcione DENTRO del iPhone (sin internet).
+    /// Es necesario para escuchar con la app en segundo plano: el reconocimiento por internet se corta.
     private let recognizer: SFSpeechRecognizer? = {
-        let current = Locale.current
-        if current.language.languageCode?.identifier == "es",
-           let r = SFSpeechRecognizer(locale: current) {
-            return r
-        }
-        return SFSpeechRecognizer(locale: Locale(identifier: "es-MX"))
+        let candidates = [Locale.current.identifier, "es-US", "es-MX", "es-ES"]
+            .filter { $0.hasPrefix("es") }
+        let recognizers = candidates.compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
+        return recognizers.first(where: { $0.supportsOnDeviceRecognition }) ?? recognizers.first
     }()
+
+    /// ¿El reconocimiento funciona sin internet (y por tanto en segundo plano)?
+    var recognizesOffline: Bool { recognizer?.supportsOnDeviceRecognition ?? false }
+
     private var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
