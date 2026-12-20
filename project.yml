@@ -23,6 +23,7 @@ targets:
       properties:
         com.apple.developer.networking.HotspotConfiguration: true
         com.apple.developer.networking.wifi-info: true
+        com.apple.developer.wifi-aware: [Subscribe]
     info:
       path: App/Info.plist
       properties:
@@ -43,11 +44,15 @@ targets:
         NSBluetoothPeripheralUsageDescription: ClaudeGafas se conecta a tus gafas Meta por Bluetooth.
         NSLocalNetworkUsageDescription: Para recibir las fotos de la cámara de tus gafas por Wi-Fi.
         NSBonjourServices: [_bonjour._tcp]
+        NSAccessorySetupKitSupports: [WiFi]
+        WiFiAwareServices:
+          _meta-datax._tcp:
+            Subscribable: {}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.standb260.claudegafas
         PRODUCT_NAME: ClaudeGafas
-        MARKETING_VERSION: "1.1"
+        MARKETING_VERSION: "1.2"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"

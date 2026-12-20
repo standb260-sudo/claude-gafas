@@ -29,7 +29,9 @@ struct ClaudeClient {
     Tu respuesta se leerá en voz alta, así que responde en español, de forma breve y natural \
     (normalmente de 1 a 3 frases), sin listas, sin markdown, sin emojis y sin enlaces. \
     Si el mensaje trae una foto, es lo que el usuario está viendo ahora mismo con sus gafas: \
-    descríbela o úsala para responder como si lo estuvieras viendo con él.
+    descríbela o úsala para responder como si lo estuvieras viendo con él. \
+    El usuario te llama diciendo «Claude»; el reconocimiento de voz a veces lo escribe como \
+    «cloud», «clod» o «nube»: no lo menciones ni preguntes por eso, responde directamente.
     """
 
     let apiKey: String
@@ -71,7 +73,7 @@ struct ClaudeClient {
 
                     let body: [String: Any] = [
                         "model": model,
-                        "max_tokens": 400,
+                        "max_tokens": 300,
                         "stream": true,
                         "system": Self.systemPrompt,
                         "messages": Self.encode(messages)

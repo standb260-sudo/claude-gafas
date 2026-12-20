@@ -93,6 +93,12 @@ struct ContentView: View {
                 SettingsView()
                     .environmentObject(assistant)
             }
+            .sheet(isPresented: Binding(
+                get: { glasses.wifiAwarePairing != nil && !showSettings },
+                set: { if !$0 { glasses.wifiAwarePairing?.cancel() } }
+            )) {
+                WiFiAwarePairingSheet()
+            }
             .task {
                 await assistant.requestPermissions()
                 if KeychainStore.load() == nil {
@@ -157,7 +163,8 @@ struct SettingsView: View {
     @AppStorage("rate") private var rate = 0.52
     @AppStorage("hqAudio") private var hqAudio = true
     @AppStorage("cameraEnabled") private var cameraEnabled = true
-    @AppStorage("alwaysCamera") private var alwaysCamera = false
+    @AppStorage("photoEveryQuestion") private var alwaysCamera = false
+    @AppStorage("silencePause") private var silencePause = 1.0
     @ObservedObject private var glasses = GlassesCamera.shared
     @State private var voices: [AVSpeechSynthesisVoice] = []
 
@@ -176,6 +183,10 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Conversación continua", isOn: $continuous)
+                    VStack(alignment: .leading) {
+                        Text("Enviar tras \(silencePause, specifier: "%.1f") s de silencio")
+                        Slider(value: $silencePause, in: 0.6...2.0, step: 0.1)
+                    }
                 } footer: {
                     Text("Después de cada respuesta vuelve a escuchar, para que sigas hablando sin tocar nada. Si te quedas callado unos segundos, la conversación termina.")
                 }
@@ -194,7 +205,7 @@ struct SettingsView: View {
                             }
                         }
                         Toggle("Usar la cámara", isOn: $cameraEnabled)
-                        Toggle("Mandar foto en todas las preguntas", isOn: $alwaysCamera)
+                        Toggle("Foto en todas las preguntas (más lento)", isOn: $alwaysCamera)
                         Button("Probar: tomar una foto") {
                             Task {
                                 do { _ = try await glasses.capturePhoto() } catch { glasses.lastError = error.localizedDescription }
@@ -223,6 +234,11 @@ struct SettingsView: View {
                     VStack(alignment: .leading) {
                         Text("Velocidad")
                         Slider(value: $rate, in: 0.42...0.62)
+                    }
+                    if !voices.contains(where: { $0.quality != .default }) {
+                        Text("⚠️ No tienes ninguna voz Premium instalada: por eso suena robótica. Descárgala gratis (instrucciones abajo).")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
                     }
                     Toggle("Audio de alta calidad", isOn: $hqAudio)
                     Button("Probar voz") {
@@ -259,5 +275,31 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+
+/// Solo la primera vez: empareja el iPhone con las gafas por Wi-Fi Aware,
+/// para que la cámara no tenga que pedirte conectarte al Wi-Fi de las gafas cada vez.
+struct WiFiAwarePairingSheet: View {
+    @ObservedObject private var glasses = GlassesCamera.shared
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "wifi").font(.system(size: 44)).foregroundStyle(.green)
+            Text("Emparejar cámara de las gafas").font(.title2.bold())
+            Text("Comprueba que este código coincide con el que te muestra el iPhone o las gafas, y toca Continuar. Solo se hace una vez.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            if let handle = glasses.wifiAwarePairing {
+                Text(handle.pairingCode)
+                    .font(.system(size: 44, weight: .bold, design: .monospaced))
+                Button("Continuar") { handle.confirm() }
+                    .buttonStyle(.borderedProminent)
+                Button("Ahora no") { handle.cancel() }
+            }
+        }
+        .padding(30)
+        .presentationDetents([.medium])
     }
 }

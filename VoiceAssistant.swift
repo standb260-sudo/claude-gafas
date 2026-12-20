@@ -182,6 +182,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
             let newRequest = SFSpeechAudioBufferRecognitionRequest()
             newRequest.shouldReportPartialResults = true
             newRequest.taskHint = mode == .wakeWord ? .search : .dictation
+            // Reconocimiento dentro del iPhone: más rápido y funciona con mala señal.
+            if recognizer.supportsOnDeviceRecognition {
+                newRequest.requiresOnDeviceRecognition = true
+            }
             request = newRequest
 
             // Motor de audio nuevo en cada escucha: si se reutiliza después de cambiar de
@@ -291,10 +295,11 @@ final class VoiceAssistant: NSObject, ObservableObject {
         return rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:¡!¿?").union(.whitespacesAndNewlines))
     }
 
-    /// Se envía sola cuando dejas de hablar ~1,5 s (o a los 6 s si no dices nada).
+    /// Se envía sola cuando dejas de hablar ~1 s (o a los 6 s si no dices nada).
     private func resetSilenceTimer(initial: Bool = false) {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: initial ? 6 : 1.5, repeats: false) { [weak self] _ in
+        let pause = UserDefaults.standard.object(forKey: "silencePause") as? Double ?? 1.0
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: initial ? 6 : pause, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.finishListening() }
         }
     }
@@ -342,7 +347,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
 
     /// ¿La pregunta necesita ver lo que tienes delante?
     static func needsVision(_ text: String) -> Bool {
-        if UserDefaults.standard.bool(forKey: "alwaysCamera") { return true }
+        if UserDefaults.standard.bool(forKey: "photoEveryQuestion") { return true }
         let folded = " " + text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es")) + " "
         let triggers = [
             " esto", " esta ", " este ", " eso ", " esa ", " ese ", " estos ", " estas ",
