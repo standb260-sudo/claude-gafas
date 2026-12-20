@@ -205,6 +205,7 @@ struct SettingsView: View {
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("naturalVoice") private var naturalVoice = false
     @AppStorage("elevenVoiceId") private var elevenVoiceId = ""
+    @AppStorage("elevenModel") private var elevenModel = "eleven_multilingual_v2"
     @State private var elevenKey: String = KeychainStore.load(account: NaturalVoice.keychainAccount) ?? ""
     @ObservedObject private var debug = DebugLog.shared
     @AppStorage("voiceId") private var voiceId = ""
@@ -289,6 +290,10 @@ struct SettingsView: View {
                         TextField("Voice ID", text: $elevenVoiceId)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                        Picker("Calidad", selection: $elevenModel) {
+                            Text("Natural (más fiel a la voz)").tag("eleven_multilingual_v2")
+                            Text("Rápida (Flash)").tag("eleven_flash_v2_5")
+                        }
                     }
                     Picker(naturalVoice ? "Voz del iPhone (si falla)" : "Voz", selection: $voiceId) {
                         Text("Automática (la mejor instalada)").tag("")

@@ -67,6 +67,8 @@ final class NaturalVoice {
 
     private static func synthesize(_ text: String) async throws -> Data {
         let voiceId = UserDefaults.standard.string(forKey: "elevenVoiceId") ?? ""
+        // "eleven_flash_v2_5" = rápida; "eleven_multilingual_v2" = más fiel a la voz, un poco más lenta.
+        let model = UserDefaults.standard.string(forKey: "elevenModel") ?? "eleven_multilingual_v2"
         let key = KeychainStore.load(account: keychainAccount) ?? ""
         var components = URLComponents(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voiceId)")!
         components.queryItems = [URLQueryItem(name: "output_format", value: "pcm_16000")]
@@ -77,8 +79,9 @@ final class NaturalVoice {
         request.timeoutInterval = 15
         let body: [String: Any] = [
             "text": text,
-            "model_id": "eleven_flash_v2_5",
-            "language_code": "es"
+            "model_id": model,
+            // Más parecida a la voz original (similarity_boost alto).
+            "voice_settings": ["stability": 0.5, "similarity_boost": 0.85, "use_speaker_boost": true]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
