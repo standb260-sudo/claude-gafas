@@ -5,6 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var assistant: VoiceAssistant
     @ObservedObject private var glasses = GlassesCamera.shared
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("cameraMode") private var mainCameraMode = "auto"
     @State private var showSettings = false
 
     var body: some View {
@@ -16,6 +17,22 @@ struct ContentView: View {
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+
+                Toggle(isOn: Binding(
+                    get: { mainCameraMode != "off" },
+                    set: { mainCameraMode = $0 ? "auto" : "off" }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Cámara").font(.headline)
+                        Text(mainCameraMode == "off"
+                             ? "Apagada: Claude no toma fotos y la luz de las gafas no se enciende."
+                             : "Claude toma una foto solo cuando lo pides («¿qué es esto?») o con 2 toques.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(.purple)
+                .padding(.horizontal)
 
                 if glasses.buttonReady {
                     Label("Botón de las gafas: 1 toque = hablar · 2 toques = con foto", systemImage: "hand.tap")
