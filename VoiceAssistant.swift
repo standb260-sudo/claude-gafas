@@ -49,6 +49,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
     private let synthesizer = AVSpeechSynthesizer()
 
     private var listenMode: ListenMode = .question
+    /// Lo que dijiste justo después de "Claude", antes de empezar la escucha de la pregunta.
+    private var questionPrefix = ""
     private var history: [ClaudeClient.Message] = []
     private var currentTask: Task<Void, Never>?
     private var pendingSpeech = ""
@@ -200,7 +202,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
     /// Sonidos cortos por las gafas: empieza a escuchar (sube), enviado (dos toques),
     /// no se envió nada (baja) y un pulso suave mientras piensa.
     func play(_ tone: Tone) {
-        guard audioEngine.isRunning, let player = tonePlayer else { return }
+        guard audioEngine.isRunning, let player = tonePlayer, player.engine === audioEngine else { return }
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
         let notes: [(Double, Double, Float)]  // (frecuencia, duración, volumen)
         switch tone {
@@ -243,11 +245,37 @@ final class VoiceAssistant: NSObject, ObservableObject {
     /// ¿Hay que mantener el micrófono encendido entre una pregunta y otra?
     private var keepMicOn: Bool { handsFree || continuousConversation || GlassesCamera.shared.buttonReady }
 
+    private var engineBuilt = false
+
+    private func installMicTap() {
+        let box = micBox
+        let input = audioEngine.inputNode
+        input.removeTap(onBus: 0)
+        // format: nil = el formato real del micrófono en este momento.
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            box.append(buffer)
+        }
+    }
+
     private func startEngineIfNeeded() throws {
         if audioEngine.isRunning { return }
         try configureSession()
-        // Motor nuevo: si se reutiliza después de cambiar de Bluetooth/música a micrófono,
-        // guarda un formato viejo y iOS cierra la app.
+
+        // Primero intenta reutilizar el mismo micrófono: con la app cerrada,
+        // iOS no deja crear uno nuevo, pero sí volver a arrancar el que ya existe.
+        if engineBuilt {
+            do {
+                installMicTap()
+                audioEngine.prepare()
+                try audioEngine.start()
+                log("Micrófono reanudado")
+                return
+            } catch {
+                log("No se pudo reanudar el micrófono: \(error.localizedDescription)")
+                if UIApplication.shared.applicationState == .background { throw error }
+            }
+        }
+
         audioEngine = AVAudioEngine()
         let input = audioEngine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -256,11 +284,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             throw NSError(domain: "ClaudeGafas", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "El micrófono de las gafas no está listo. Prueba otra vez."])
         }
-        let box = micBox
-        // format: nil = el formato real del micrófono en este momento.
-        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-            box.append(buffer)
-        }
+        installMicTap()
         let player = AVAudioPlayerNode()
         audioEngine.attach(player)
         audioEngine.connect(player, to: audioEngine.mainMixerNode,
@@ -268,17 +292,22 @@ final class VoiceAssistant: NSObject, ObservableObject {
         tonePlayer = player
         audioEngine.prepare()
         try audioEngine.start()
+        engineBuilt = true
+        log("Micrófono encendido (\(routeName))")
 
-        // Si cambia el audio (se conectan/desconectan las gafas), se rearma el micrófono.
+        // Si cambia el audio (Bluetooth, Meta AI…), iOS para el micrófono: se vuelve a arrancar el mismo.
         if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
         engineObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.stopEngine()
-                if self.state == .waiting || self.state == .listening {
-                    self.startListening(self.state == .waiting ? .wakeWord : .question)
+                log("Cambió el audio de las gafas")
+                guard self.keepMicOn || self.state == .listening || self.state == .waiting else { return }
+                do {
+                    try self.startEngineIfNeeded()
+                } catch {
+                    if self.handsFree { self.scheduleMicRetry() }
                 }
             }
         }
@@ -335,7 +364,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
         stopSpeaking()
         stopAudio()
         errorMessage = nil
-        transcript = ""
+        if mode == .wakeWord { questionPrefix = "" }
+        transcript = questionPrefix
         listenMode = mode
 
         do {
@@ -367,7 +397,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
             if mode == .question {
                 state = .listening
                 play(.listen)
-                resetSilenceTimer(initial: true)
+                resetSilenceTimer(initial: questionPrefix.isEmpty)
             } else {
                 state = .waiting
                 // El reconocimiento de Apple dura ~1 minuto: se reinicia antes.
@@ -442,6 +472,8 @@ final class VoiceAssistant: NSObject, ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.audioEngine = AVAudioEngine()
+                self.engineBuilt = false
+                self.tonePlayer = nil
                 if self.handsFree { self.state = .idle; self.startListening(.wakeWord) }
             }
         }
@@ -458,10 +490,9 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 // ¡Dijo "Claude"!
                 log("Oí «Claude». Pregunta hasta ahora: «\(question)»")
                 restartTimer?.invalidate()
-                play(.listen)
-                state = .listening
-                transcript = question
-                resetSilenceTimer(initial: question.isEmpty)
+                // Escucha nueva y limpia para la pregunta (el modo "buscar palabra" deja de transcribir).
+                questionPrefix = question
+                startListening(.question)
             } else if isFinal || failed {
                 restartWaiting()
             }
@@ -471,7 +502,9 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 if listenMode == .wakeWord {
                     transcript = Self.questionAfterWakeWord(in: text) ?? transcript
                 } else {
-                    transcript = text
+                    // Por si repites "Claude" al empezar la pregunta.
+                    let cleaned = Self.questionAfterWakeWord(in: text).map { $0.isEmpty ? text : $0 } ?? text
+                    transcript = questionPrefix.isEmpty ? cleaned : questionPrefix + " " + cleaned
                 }
                 resetSilenceTimer()
             }
@@ -522,6 +555,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
     func finishListening() {
         guard state == .listening else { return }
         log("Fin de escucha. Texto: «\(transcript)»")
+        questionPrefix = ""
         silenceTimer?.invalidate()
         stopAudio()
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
