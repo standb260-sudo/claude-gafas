@@ -195,6 +195,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
     }
     private let micBox = MicBox()
     private var tonePlayer: AVAudioPlayerNode?
+    private var speechPlayer: AVAudioPlayerNode?
+    private let naturalVoice = NaturalVoice()
+    /// Si ElevenLabs falla (clave mala, sin créditos), se usa la voz del iPhone hasta que reinicies la app.
+    private var naturalVoiceFailed = false
     private var thinkingPulse: Task<Void, Never>?
 
     enum Tone { case listen, sent, cancel, pulse }
@@ -290,6 +294,10 @@ final class VoiceAssistant: NSObject, ObservableObject {
         audioEngine.connect(player, to: audioEngine.mainMixerNode,
                             format: AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
         tonePlayer = player
+        let voicePlayer = AVAudioPlayerNode()
+        audioEngine.attach(voicePlayer)
+        audioEngine.connect(voicePlayer, to: audioEngine.mainMixerNode, format: NaturalVoice.format)
+        speechPlayer = voicePlayer
         audioEngine.prepare()
         try audioEngine.start()
         engineBuilt = true
@@ -474,6 +482,7 @@ final class VoiceAssistant: NSObject, ObservableObject {
                 self.audioEngine = AVAudioEngine()
                 self.engineBuilt = false
                 self.tonePlayer = nil
+                self.speechPlayer = nil
                 if self.handsFree { self.state = .idle; self.startListening(.wakeWord) }
             }
         }
@@ -756,8 +765,29 @@ final class VoiceAssistant: NSObject, ObservableObject {
         if utterancesInFlight == 0 { log("Hablando…") }
         utterancesInFlight += 1
         state = .speaking
+        if useNaturalVoice(), let player = speechPlayer {
+            naturalVoice.enqueue(clean, player: player) { [weak self] error in
+                guard let self else { return }
+                if let error {
+                    log("Voz natural falló: \(error.localizedDescription). Uso la voz del iPhone.")
+                    self.naturalVoiceFailed = true
+                    self.errorMessage = "Voz natural: \(error.localizedDescription)"
+                    self.synthesizer.speak(Self.makeUtterance(clean))  // termina con utteranceEnded
+                } else {
+                    self.utteranceEnded()
+                }
+            }
+            return
+        }
         switchToPlaybackIfNeeded()
         synthesizer.speak(Self.makeUtterance(clean))
+    }
+
+    /// ¿Usar la voz de ElevenLabs? Necesita el micrófono/altavoz de la app encendido.
+    private func useNaturalVoice() -> Bool {
+        guard NaturalVoice.isEnabled, !naturalVoiceFailed else { return false }
+        if !audioEngine.isRunning { try? startEngineIfNeeded() }
+        return audioEngine.isRunning && speechPlayer?.engine === audioEngine
     }
 
     static func makeUtterance(_ text: String) -> AVSpeechUtterance {
@@ -772,14 +802,27 @@ final class VoiceAssistant: NSObject, ObservableObject {
     func previewVoice() {
         guard state == .idle else { return }
         synthesizer.stopSpeaking(at: .immediate)
+        naturalVoice.stop(player: speechPlayer)
+        naturalVoiceFailed = false
+        let sample = "Hola, soy Claude. Así sueno en tus gafas."
+        if useNaturalVoice(), let player = speechPlayer {
+            naturalVoice.enqueue(sample, player: player) { [weak self] error in
+                if let error {
+                    self?.errorMessage = "Voz natural: \(error.localizedDescription)"
+                    self?.synthesizer.speak(Self.makeUtterance(sample))
+                }
+            }
+            return
+        }
         switchToPlaybackIfNeeded()
-        synthesizer.speak(Self.makeUtterance("Hola, soy Claude. Así sueno en tus gafas."))
+        synthesizer.speak(Self.makeUtterance(sample))
     }
 
     private func stopSpeaking() {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
+        naturalVoice.stop(player: speechPlayer)
         utterancesInFlight = 0
     }
 

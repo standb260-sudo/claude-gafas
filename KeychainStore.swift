@@ -4,9 +4,9 @@ import Security
 /// Guarda la API key en el llavero del iPhone (nunca en el código).
 enum KeychainStore {
     private static let service = "ClaudeGafas"
-    private static let account = "anthropic-api-key"
+    private static let defaultAccount = "anthropic-api-key"
 
-    private static var baseQuery: [String: Any] {
+    private static func baseQuery(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -14,7 +14,8 @@ enum KeychainStore {
         ]
     }
 
-    static func save(_ value: String) {
+    static func save(_ value: String, account: String = defaultAccount) {
+        let baseQuery = baseQuery(account)
         SecItemDelete(baseQuery as CFDictionary)
         guard !value.isEmpty else { return }
         var item = baseQuery
@@ -23,8 +24,8 @@ enum KeychainStore {
         SecItemAdd(item as CFDictionary, nil)
     }
 
-    static func load() -> String? {
-        var query = baseQuery
+    static func load(account: String = defaultAccount) -> String? {
+        var query = baseQuery(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?

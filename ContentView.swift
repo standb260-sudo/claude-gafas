@@ -203,6 +203,9 @@ struct SettingsView: View {
     @AppStorage("continuous") private var continuous = true
     @AppStorage("thinkingSound") private var thinkingSound = true
     @AppStorage("webSearch") private var webSearch = true
+    @AppStorage("naturalVoice") private var naturalVoice = false
+    @AppStorage("elevenVoiceId") private var elevenVoiceId = ""
+    @State private var elevenKey: String = KeychainStore.load(account: NaturalVoice.keychainAccount) ?? ""
     @ObservedObject private var debug = DebugLog.shared
     @AppStorage("voiceId") private var voiceId = ""
     @AppStorage("rate") private var rate = 0.52
@@ -278,7 +281,16 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Voz", selection: $voiceId) {
+                    Toggle("Voz natural (ElevenLabs)", isOn: $naturalVoice)
+                    if naturalVoice {
+                        SecureField("Clave de ElevenLabs (sk_…)", text: $elevenKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Voice ID", text: $elevenVoiceId)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Picker(naturalVoice ? "Voz del iPhone (si falla)" : "Voz", selection: $voiceId) {
                         Text("Automática (la mejor instalada)").tag("")
                         ForEach(voices, id: \.identifier) { voice in
                             Text(VoiceCatalog.label(voice)).tag(voice.identifier)
@@ -295,12 +307,19 @@ struct SettingsView: View {
                     }
                     Toggle("Audio de alta calidad", isOn: $hqAudio)
                     Button("Probar voz") {
+                        // Guarda primero lo que acabas de pegar, para probar esa voz.
+                        KeychainStore.save(elevenKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           account: NaturalVoice.keychainAccount)
+                        elevenVoiceId = elevenVoiceId.trimmingCharacters(in: .whitespacesAndNewlines)
                         assistant.previewVoice()
+                    }
+                    if let error = assistant.errorMessage, error.hasPrefix("Voz natural") {
+                        Text(error).font(.footnote).foregroundStyle(.red)
                     }
                 } header: {
                     Text("Voz")
                 } footer: {
-                    Text("Para una voz mucho más natural, descarga una voz Premium: Ajustes del iPhone → Accesibilidad → Contenido leído → Voces → Español → elige una que diga «Premium» o «Mejorada» y descárgala. Luego vuelve aquí. «Audio de alta calidad» hace que la voz suene como música en vez de como una llamada. En Manos libres no se usa, porque el micrófono tiene que quedarse encendido para escucharte con la app cerrada.")
+                    Text("Voz natural: pega tu clave y el Voice ID de ElevenLabs, toca Guardar y luego Probar voz. Si falla (clave mala o sin créditos), la app usa la voz del iPhone. Para la voz del iPhone, descarga una voz Premium: Ajustes del iPhone → Accesibilidad → Contenido leído → Voces → Español → elige una que diga «Premium» o «Mejorada» y descárgala. Luego vuelve aquí. «Audio de alta calidad» hace que la voz suene como música en vez de como una llamada. En Manos libres no se usa, porque el micrófono tiene que quedarse encendido para escucharte con la app cerrada.")
                 }
 
                 Section {
@@ -345,6 +364,9 @@ struct SettingsView: View {
             .toolbar {
                 Button("Guardar") {
                     KeychainStore.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                    KeychainStore.save(elevenKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       account: NaturalVoice.keychainAccount)
+                    elevenVoiceId = elevenVoiceId.trimmingCharacters(in: .whitespacesAndNewlines)
                     dismiss()
                 }
             }
